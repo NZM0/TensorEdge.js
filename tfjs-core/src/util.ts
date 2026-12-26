@@ -54,7 +54,7 @@ export function toTypedArray(a: TensorLike, dtype: DataType): TypedArray {
   if (noConversionNeeded(a, dtype)) {
     return a as TypedArray;
   }
-  if (dtype == null || dtype === 'float32' || dtype === 'complex64') {
+  if (dtype == null || dtype === 'float16' || dtype === 'float32' || dtype === 'complex64') {
     return new Float32Array(a as number[]);
   } else if (dtype === 'int32') {
     return new Int32Array(a as number[]);

@@ -99,6 +99,11 @@ export function convertToTensor<T extends Tensor>(
     x: T|TensorLike, argName: string, functionName: string,
     parseAsDtype: DataType|'numeric'|'string_or_numeric' = 'numeric'): T {
   if (x instanceof getGlobalTensorClass()) {
+    // Only these float operations currently have WebGPU half kernels.
+    if (parseAsDtype === 'float32' && x.dtype === 'float16' &&
+        ['sqrt', 'rsqrt', 'log', 'tanh', 'sigmoid', 'softmax'].includes(functionName)) {
+      return x;
+    }
     assertDtype(parseAsDtype, x.dtype, argName, functionName);
     return x;
   }
@@ -142,4 +147,17 @@ export function convertToTensorArray<T extends Tensor>(
   return tensors.map(
       (t, i) =>
           convertToTensor(t, `${argName}[${i}]`, functionName, parseAsDtype));
+}
+
+// A JS number follows its operand. Explicit Tensor dtypes never change here.
+export function arithmeticInputs(
+    a: Tensor|TensorLike, b: Tensor|TensorLike, op: string): [Tensor, Tensor] {
+  function asTensor(value: Tensor|TensorLike, other: Tensor|TensorLike, name: string) {
+    if (typeof value === 'number' && other instanceof getGlobalTensorClass() &&
+        other.dtype === 'float16') {
+      return ENGINE.makeTensor(new Float32Array([value]), [], 'float16');
+    }
+    return convertToTensor(value, name, op);
+  }
+  return [asTensor(a, b, 'a'), asTensor(b, a, 'b')];
 }

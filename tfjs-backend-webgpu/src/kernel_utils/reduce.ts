@@ -20,6 +20,7 @@ import {backend_util, DataType, sumOutType, TensorInfo, TypedArray, util} from '
 import {WebGPUBackend} from '../backend_webgpu';
 import {reshape} from '../kernels/Reshape';
 import {transpose} from '../kernels/Transpose';
+import {halfReduce} from '../half_reduce';
 import {ReduceProgram} from '../reduce_webgpu';
 
 import {maxImplCPU} from './shared';
@@ -40,6 +41,9 @@ export function reduce(
 
   const origAxes = util.parseAxisParam(axis, x.shape);
   let axes = origAxes;
+  if (x.dtype === 'float16' && (reduceType === 'sum' || reduceType === 'mean')) {
+    return backend.runHalfProgram(halfReduce(x, axes, keepDims, reduceType));
+  }
   const permutedAxes = backend_util.getAxesPermutation(axes, xRank);
 
   let input = x;

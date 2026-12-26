@@ -428,6 +428,9 @@ export class Tensor<R extends Rank = Rank> implements TensorInfo {
   async bytes(): Promise<Uint8Array[]|Uint8Array> {
     this.throwIfDisposed();
     const data = await trackerFn().read(this.dataId);
+    if (this.dtype === 'float16') {
+      return new Uint8Array(util.binary16Bits(data as Float32Array).buffer);
+    }
     if (this.dtype === 'string') {
       return data as Uint8Array[];
     } else {

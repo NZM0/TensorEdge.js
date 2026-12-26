@@ -19,7 +19,7 @@ import {Add, AddInputs} from '../kernel_names';
 import {Tensor} from '../tensor';
 import {NamedTensorMap} from '../tensor_types';
 import {makeTypesMatch} from '../tensor_util';
-import {convertToTensor} from '../tensor_util_env';
+import {arithmeticInputs} from '../tensor_util_env';
 import {TensorLike} from '../types';
 
 import {op} from './operation';
@@ -48,8 +48,7 @@ import {op} from './operation';
  * @doc {heading: 'Operations', subheading: 'Arithmetic'}
  */
 function add_<T extends Tensor>(a: Tensor|TensorLike, b: Tensor|TensorLike): T {
-  let $a = convertToTensor(a, 'a', 'add');
-  let $b = convertToTensor(b, 'b', 'add');
+  let [$a, $b] = arithmeticInputs(a, b, 'add');
   [$a, $b] = makeTypesMatch($a, $b);
 
   const inputs: AddInputs = {a: $a, b: $b};

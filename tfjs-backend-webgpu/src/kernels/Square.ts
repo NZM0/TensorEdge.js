@@ -16,6 +16,7 @@
  */
 
 import {KernelConfig, Square, SquareInputs} from '@tensorflow/tfjs-core';
+import {halfUnary} from '../half_elementwise';
 import {WebGPUBackend} from '../backend_webgpu';
 import {UnaryOpProgram} from '../unary_op_webgpu';
 import {UnaryOpType} from '../unary_op_util';
@@ -26,6 +27,9 @@ export const squareConfig: KernelConfig = {
   kernelFunc: ({inputs, backend}) => {
     const {x} = inputs as SquareInputs;
     const webGPUBackend = backend as WebGPUBackend;
+    if (x.dtype === 'float16') {
+      return webGPUBackend.runHalfProgram(halfUnary(x, UnaryOpType.SQUARE));
+    }
     const program = new UnaryOpProgram(x.shape, UnaryOpType.SQUARE);
     return webGPUBackend.runWebGPUProgram(program, [x], x.dtype);
   }

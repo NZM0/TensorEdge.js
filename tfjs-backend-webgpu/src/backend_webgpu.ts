@@ -20,6 +20,10 @@ import './flags_webgpu';
 import {backend_util, BackendValues, buffer, DataStorage, DataType, engine, env, GPUData, KernelBackend, Rank, RecursiveArray, ShapeMap, Tensor, TensorBuffer, TensorInfo, TimingInfo, TypedArray, util, WebGPUData} from '@tensorflow/tfjs-core';
 
 import {AdapterInfo} from './adapter_info';
+import {decodeHalf, HalfProgram} from './half_program';
+import {QuantSpec, QuantStage, quantShader} from './quantization';
+import type {RowStorage} from './storage';
+import {storageProgram} from './storage_program';
 import {BufferManager} from './buffer_manager';
 import {TextureManager} from './texture_manager';
 import * as webgpu_program from './webgpu_program';
@@ -32,6 +36,7 @@ export interface WebGPUMemoryInfo extends backend_util.MemoryInfo {
 }
 
 type TensorData = {
+  storage?: RowStorage,
   values: BackendValues,
   dtype: DataType,
   shape: number[],
@@ -223,6 +228,10 @@ export class WebGPUBackend extends KernelBackend {
 
   private releaseResource(dataId: DataId) {
     const tensorData = this.tensorMap.get(dataId);
+    if (tensorData?.storage) {
+      tensorData.storage.release();
+      return;
+    }
     if (!tensorData || !tensorData.resource) {
       return;
     }
@@ -269,6 +278,45 @@ export class WebGPUBackend extends KernelBackend {
       throw new Error(
           `Cannot write to a complex64 dtype. ` +
           `Please use tf.complex(real, imag).`);
+    }
+    if (dtype === 'float16') {
+      if (!this.device.features.has('shader-f16')) {
+        throw new Error('TensorGPU.js: shader-f16 is unavailable.');
+      }
+      const count = util.sizeFromShape(shape);
+      const size = Math.ceil(count / 2) * 4;
+      const limits = this.device.limits;
+      if (size > Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize)) {
+        throw new Error('float16 allocation exceeds GPU device limits.');
+      }
+      if (values && values.length !== count) throw new Error('Invalid float16 length');
+      const dataId = {id: this.nextDataId()};
+      const data: TensorData = {dtype, shape, values: null, refCount: 1};
+      if (size) {
+        const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC |
+            GPUBufferUsage.COPY_DST;
+        const buffer = this.bufferManager.acquireBuffer(size, usage);
+        try {
+          if (values) {
+            const words = util.binary16Bits(values as Float32Array);
+            if (count % 2) {
+              const aligned = new Uint16Array(count + 1);
+              aligned.set(words);
+              this.queue.writeBuffer(buffer, 0, aligned);
+            } else {
+              this.queue.writeBuffer(buffer, 0, words);
+            }
+          }
+          data.resource = buffer;
+        } catch (error) {
+          this.bufferManager.releaseBuffer(buffer);
+          throw error;
+        }
+      } else {
+        data.values = new Float32Array(0);
+      }
+      this.tensorMap.set(dataId, data);
+      return dataId;
     }
     const dataId = {id: this.nextDataId()};
     this.tensorMap.set(dataId, {dtype, shape, values, refCount: 1});
@@ -335,25 +383,25 @@ export class WebGPUBackend extends KernelBackend {
     });
   }
 
-  public async getBufferData(buffer: GPUBuffer): Promise<ArrayBuffer> {
+  public async getBufferData(buffer: GPUBuffer, offset = 0, size = buffer.size): Promise<ArrayBuffer> {
     if (env().getBool('WEBGPU_ENGINE_COMPILE_ONLY')) {
       console.warn(
           'The data may be invalid since WEBGPU_ENGINE_COMPILE_ONLY is true, this can only be called when WEBGPU_ENGINE_COMPILE_ONLY is false');
       return null;
     }
-    const size = buffer.size;
     const stagingBuffer = this.bufferManager.acquireBuffer(
         size, GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ);
     this.ensureCommandEncoderReady();
     this.endComputePassEncoder();
-    this.commandEncoder.copyBufferToBuffer(buffer, 0, stagingBuffer, 0, size);
+    this.commandEncoder.copyBufferToBuffer(buffer, offset, stagingBuffer, 0, size);
     this.submitQueue();
 
-    await stagingBuffer.mapAsync(GPUMapMode.READ);
-    const values = stagingBuffer.getMappedRange().slice(0);
-
-    stagingBuffer.unmap();
-    if (stagingBuffer != null) {
+    let values: ArrayBuffer;
+    try {
+      await stagingBuffer.mapAsync(GPUMapMode.READ);
+      values = stagingBuffer.getMappedRange().slice(0);
+    } finally {
+      if (stagingBuffer.mapState === 'mapped') stagingBuffer.unmap();
       this.bufferManager.releaseBuffer(stagingBuffer);
     }
 
@@ -378,12 +426,16 @@ export class WebGPUBackend extends KernelBackend {
 
   override readSync(dataId: object): BackendValues {
     const tensorData = this.tensorMap.get(dataId);
+    tensorData.storage?.fail('dataSync', 'Use await tensor.data() or readWeightChunks.');
     const {values, complexTensorInfos} = tensorData;
 
     if (values != null || tensorData.dtype === 'string') {
       return values;
     }
 
+    if (tensorData.dtype === 'float16') {
+      throw new Error('Use await tensor.data() for float16 GPU tensors.');
+    }
     if (tensorData.dtype === 'complex64') {
       const realValues =
           this.readSync(complexTensorInfos.real.dataId) as Float32Array;
@@ -511,10 +563,16 @@ export class WebGPUBackend extends KernelBackend {
     }
     const tensorData = this.tensorMap.get(dataId);
 
+    if (tensorData.storage) return tensorData.storage.read();
     const {values} = tensorData;
 
     if (values != null) {
       return values;
+    }
+
+    if (tensorData.dtype === 'float16') {
+      const data = await this.getBufferData(tensorData.resource as GPUBuffer);
+      return decodeHalf(data, util.sizeFromShape(tensorData.shape));
     }
 
     // Download the values from the GPU.
@@ -595,6 +653,7 @@ export class WebGPUBackend extends KernelBackend {
    */
   override readToGPU(dataId: DataId): GPUData {
     let srcTensorData = this.tensorMap.get(dataId);
+    srcTensorData.storage?.fail('dataToGPU', 'Managed weights have no single export buffer.');
     const {values, dtype, shape} = srcTensorData;
     let resource = srcTensorData.resource;
 
@@ -735,6 +794,7 @@ export class WebGPUBackend extends KernelBackend {
 
   uploadToGPU(dataId: DataId): void {
     const tensorData = this.tensorMap.get(dataId);
+    tensorData.storage?.fail('uploadToGPU', 'This kernel requires a standard tensor.');
     // Already on the GPU.
     if (tensorData.resource != null) {
       return;
@@ -780,6 +840,192 @@ export class WebGPUBackend extends KernelBackend {
       buffer = this.bufferManager.acquireBuffer(size, usage);
     }
     tensorData.resource = buffer;
+  }
+
+  // This path owns its WGSL declarations. Generic TF.js programs assume f32.
+  private halfPipelines = new Map<string, GPUComputePipeline>();
+
+  // Opt-in policy for managed, unquantized FP16 matrices only.
+  quantizedMatMul: 'scalar'|'packed' = 'scalar';
+  mixedStorage: 'off'|'round'|'fp32' = 'off';
+
+  registerWeight(storage: RowStorage): Tensor {
+    const {dtype, shape} = storage;
+    const dataId = {
+      id: this.nextDataId(),
+      acceptsFloatInput: () => dtype === 'float16' && !storage.quant &&
+          this.mixedStorage !== 'off',
+      validateStorage(op: string, input: string, backend: string, tape: boolean) {
+        const supported = op === 'Identity' || op === 'Reshape' ||
+            (op === 'BatchMatMul' && input === 'b') ||
+            (op === 'GatherV2' && input === 'x');
+        if (!supported || tape || backend !== 'webgpu') {
+          storage.fail(op, 'Use a frozen WebGPU weight for matMul(x, w, false, true) or gather(w, ids).',
+              {input, backend, tape});
+        }
+      }
+    };
+    this.tensorMap.set(dataId, {dtype, shape, storage, values: null, refCount: 1});
+    return engine().makeTensorFromTensorInfo({dataId, shape: shape.slice(), dtype}, this);
+  }
+
+  // Run a conversion without mapping source data to the CPU. Queue order
+  // makes the rounded scale words visible to the following packing pass.
+  convertWeight(stage: QuantStage, q: QuantSpec, half: boolean,
+                buffers: GPUBuffer[], rows: number, width: number, start: number) {
+    const key = [stage, q.format, q.scaleDtype, half].join('/');
+    let pipeline = this.halfPipelines.get(key);
+    if (!pipeline) {
+      const module = this.device.createShaderModule({label: key, code: quantShader(q, stage, half)});
+      pipeline = this.device.createComputePipeline({
+        label: key, layout: 'auto', compute: {module, entryPoint: 'main'}
+      });
+      this.halfPipelines.set(key, pipeline);
+    }
+    const work = stage === 'expand' ? rows * width :
+        Math.ceil(rows * (stage === 'pack' ? q.rowBytes : q.scaleRowBytes) / 4);
+    const limit = this.device.limits.maxComputeWorkgroupsPerDimension;
+    const x = Math.min(limit, Math.ceil(work / 64));
+    const y = Math.ceil(work / (x * 64));
+    if (y > limit) throw new Error('Quantization dispatch too large.');
+    this.ensureCommandEncoderReady();
+    this.endComputePassEncoder();
+    try {
+      const uniforms = this.makeUniforms([
+        {type: 'uint32', data: [width, q.groupSize, q.groups, start]},
+        {type: 'uint32', data: [work, x * 64, rows, q.rowBytes]}
+      ]);
+      const bindings = [uniforms, ...buffers.map(buffer => ({buffer}))];
+      const group = this.device.createBindGroup({
+        layout: pipeline.getBindGroupLayout(0),
+        entries: bindings.map((resource, binding) => ({binding, resource}))
+      });
+      const pass = this.commandEncoder.beginComputePass();
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, group);
+      pass.dispatchWorkgroups(x, y);
+      pass.end();
+    } finally {
+      this.submitQueue();
+    }
+  }
+
+  runStorage(weight: TensorInfo, input: TensorInfo, gather: boolean, mixed = true,
+             target?: {result: TensorInfo, first: number}): TensorInfo {
+    const storage = this.tensorMap.get(weight.dataId).storage!;
+    const mode = !target && storage.dtype === 'float16' && !storage.quant &&
+        (gather || input.dtype === 'float32') ? this.mixedStorage : 'off';
+    const {shape, count, key, code, passes, dtype} =
+        storageProgram(storage, weight, input, gather, mixed, this.device.limits, mode,
+                       !target && this.quantizedMatMul === 'packed');
+    if (!count || !passes.length) {
+      return this.makeTensorInfo(shape, dtype, new Float32Array(count));
+    }
+    let pipeline = this.halfPipelines.get(key);
+    if (!pipeline) {
+      const module = this.device.createShaderModule({label: key, code});
+      pipeline = this.device.createComputePipeline({
+        label: key, layout: 'auto', compute: {module, entryPoint: 'main'}
+      });
+      this.halfPipelines.set(key, pipeline);
+    }
+    const result = target?.result ?? this.makeTensorInfo(shape, dtype);
+    if (target && (gather || target.first < 0 || result.dtype !== dtype ||
+        result.shape[0] !== shape[0] || target.first + shape[1] > result.shape[1])) {
+      throw new Error('Invalid streamed MatMul output range.');
+    }
+    try {
+      this.uploadToGPU(input.dataId);
+      this.uploadToGPU(result.dataId);
+      this.ensureCommandEncoderReady();
+      this.endComputePassEncoder();
+      try {
+        for (const {buffer, scales, dims, work, x, y} of passes) {
+          // Use the existing output stride and column offset uniforms.
+          if (target) {
+            dims[0] += target.first;
+            dims[2] = result.shape[1];
+          }
+          const bindings = [
+            this.tensorToBinding(input), {buffer}, this.tensorToBinding(result),
+            this.makeUniforms([
+              {type: 'uint32', data: dims},
+              {type: 'uint32', data: [work, x * 64, storage.quant?.groupSize ?? 0, 0]}
+            ])
+          ];
+          if (scales) bindings.push({buffer: scales});
+          const group = this.device.createBindGroup({
+            layout: pipeline.getBindGroupLayout(0),
+            entries: bindings.map((resource, binding) => ({binding, resource}))
+          });
+          const pass = this.commandEncoder.beginComputePass();
+          pass.setPipeline(pipeline);
+          pass.setBindGroup(0, group);
+          pass.dispatchWorkgroups(x, y);
+          pass.end();
+        }
+      } finally {
+        this.submitQueue();
+      }
+      return result;
+    } catch (error) {
+      if (!target) this.disposeData(result.dataId);
+      throw error;
+    }
+  }
+
+  runHalfProgram(program: HalfProgram): TensorInfo {
+    const {inputs, shape, dtype, dims, groups, key, code} = program;
+    if (!this.device.features.has('shader-f16')) {
+      throw new Error('TensorGPU.js: shader-f16 is unavailable.');
+    }
+    const limit = this.device.limits.maxComputeWorkgroupsPerDimension;
+    if (groups.some(n => n > limit)) throw new Error('float16 dispatch too large');
+    const count = util.sizeFromShape(shape);
+    const byteLimit = Math.min(this.device.limits.maxBufferSize,
+                               this.device.limits.maxStorageBufferBindingSize);
+    if (Math.ceil(count * util.bytesPerElement(dtype) / 4) * 4 > byteLimit) {
+      throw new Error('Output exceeds the device binding limit.');
+    }
+    if (!count || inputs.some(input => !util.sizeFromShape(input.shape))) {
+      return this.makeTensorInfo(shape, dtype, new Float32Array(count));
+    }
+    let pipeline = this.halfPipelines.get(key);
+    if (!pipeline) {
+      const module = this.device.createShaderModule({label: key, code});
+      pipeline = this.device.createComputePipeline({
+        label: key, layout: 'auto', compute: {module, entryPoint: 'main'}
+      });
+      this.halfPipelines.set(key, pipeline);
+    }
+    const result = this.makeTensorInfo(shape, dtype);
+    try {
+      const tensors = [...inputs, result];
+      for (const tensor of tensors) this.uploadToGPU(tensor.dataId);
+      const bindings = tensors.map(t => this.tensorToBinding(t));
+      // Uniform arrays use 16-byte strides. Keep shape data out of cache keys.
+      const uniforms: ProgramUniform = [];
+      for (let i = 0; i < dims.length; i += 4) {
+        uniforms.push({type: 'uint32', data: dims.slice(i, i + 4)});
+      }
+      bindings.push(this.makeUniforms(uniforms));
+      const group = this.device.createBindGroup({
+        layout: pipeline.getBindGroupLayout(0),
+        entries: bindings.map((resource, binding) => ({binding, resource}))
+      });
+      this.ensureCommandEncoderReady();
+      this.endComputePassEncoder();
+      const pass = this.commandEncoder.beginComputePass();
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, group);
+      pass.dispatchWorkgroups(groups[0], groups[1]);
+      pass.end();
+      this.submitQueue();
+      return result;
+    } catch (error) {
+      this.disposeData(result.dataId);
+      throw error;
+    }
   }
 
   private makeUniforms(programUniform: ProgramUniform): GPUBindingResource {

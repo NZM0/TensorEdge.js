@@ -35,6 +35,14 @@ export function gatherV2(
   // backend.readSync() function in debug mode.
   const parsedAxis = util.parseAxisParam(axis, x.shape)[0];
 
+  const storage = backend.tensorMap.get(x.dataId).storage;
+  if (storage) {
+    if (parsedAxis !== 0 || batchDims !== 0) {
+      storage.fail('GatherV2', 'Use axis 0 and batchDims 0.', {axis, batchDims});
+    }
+    return backend.runStorage(x, indices, true);
+  }
+
   const shapeInfo = backend_util.segment_util.collectGatherOpShapeInfo(
       x, indices, parsedAxis, batchDims);
 

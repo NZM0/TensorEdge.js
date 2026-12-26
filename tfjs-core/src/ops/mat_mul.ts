@@ -46,7 +46,12 @@ function matMul_<T extends Tensor>(
     transposeB = false): T {
   let $a = convertToTensor(a, 'a', 'matMul');
   let $b = convertToTensor(b, 'b', 'matMul');
-  [$a, $b] = makeTypesMatch($a, $b);
+  // Only an explicitly enabled, managed right operand may keep mixed types.
+  const right = $b.dataId as {acceptsFloatInput?: () => boolean};
+  if (!($a.dtype === 'float32' && $b.dtype === 'float16' &&
+        ENGINE.backendName === 'webgpu' && right.acceptsFloatInput?.())) {
+    [$a, $b] = makeTypesMatch($a, $b);
+  }
 
   const inputs: BatchMatMulInputs = {a: $a, b: $b};
   const attrs: BatchMatMulAttrs = {transposeA, transposeB};

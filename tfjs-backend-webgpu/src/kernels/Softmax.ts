@@ -18,6 +18,7 @@
 import {KernelConfig, KernelFunc, Softmax, SoftmaxAttrs, SoftmaxInputs, TensorInfo, util} from '@tensorflow/tfjs-core';
 
 import {WebGPUBackend} from '../backend_webgpu';
+import {halfReduce} from '../half_reduce';
 import {SoftmaxProgram} from '../softmax_webgpu';
 
 import {reshape} from './Reshape';
@@ -29,6 +30,9 @@ export function softmax(
   const {logits} = inputs;
   const {dim} = attrs;
 
+  if (logits.dtype === 'float16') {
+    return backend.runHalfProgram(halfReduce(logits, [dim], true, 'softmax'));
+  }
   const logitsReshaped = reshape({
     inputs: {x: logits},
     backend,

@@ -38,6 +38,8 @@ export interface ArrayMap {
 }
 
 export interface DataTypeMap {
+  // Host reads expose decoded binary16 values without requiring JS Float16Array.
+  float16: Float32Array;
   float32: Float32Array;
   int32: Int32Array;
   bool: Uint8Array;
@@ -46,6 +48,7 @@ export interface DataTypeMap {
 }
 
 export interface SingleValueMap {
+  float16: number;
   bool: boolean;
   int32: number;
   float32: number;
@@ -55,7 +58,7 @@ export interface SingleValueMap {
 
 /** @docalias 'float32'|'int32'|'bool'|'complex64'|'string' */
 export type DataType = keyof DataTypeMap;
-export type NumericDataType = 'float32'|'int32'|'bool'|'complex64';
+export type NumericDataType = 'float16'|'float32'|'int32'|'bool'|'complex64';
 
 export type DataTypeFor<T extends number|string|boolean> =
     T extends number|boolean ? NumericDataType : T extends string ? 'string' :
@@ -129,6 +132,10 @@ export function upcastType(typeA: DataType, typeB: DataType): DataType {
       return 'string';
     }
     throw new Error(`Can not upcast ${typeA} with ${typeB}`);
+  }
+  if (typeA === 'float16' || typeB === 'float16') {
+    if (typeA === typeB) return typeA;
+    throw new Error('Mixed float16 operands require an explicit tf.cast().');
   }
   return upcastTypeMap[typeA][typeB];
 }

@@ -18,6 +18,7 @@
 import {backend_util, BinaryInputs, DataType, KernelFunc, TensorInfo, TypedArray, UnaryInputs, upcastType} from '@tensorflow/tfjs-core';
 
 import {WebGPUBackend} from '../backend_webgpu';
+import {halfBinary, halfUnary} from '../half_elementwise';
 import {BinaryOpComplexProgram} from '../binary_op_complex_webgpu';
 import {BinaryOpType} from '../binary_op_util';
 import {BinaryOpProgram} from '../binary_op_webgpu';
@@ -48,6 +49,9 @@ export function unaryKernelFunc(
     const {x} = inputs as UnaryInputs;
     const webgpuBackend = backend as WebGPUBackend;
 
+    if (x.dtype === 'float16') {
+      return webgpuBackend.runHalfProgram(halfUnary(x, opType));
+    }
     const $dtype = dtype || x.dtype;
     if (webgpuBackend.shouldExecuteOnCPU([x]) && cpuKernelImpl != null) {
       const xData = webgpuBackend.tensorMap.get(x.dataId);
@@ -83,6 +87,9 @@ export function binaryKernelFunc(
     const {a, b} = inputs as BinaryInputs;
     const webgpuBackend = backend as WebGPUBackend;
 
+    if (a.dtype === 'float16' || b.dtype === 'float16') {
+      return webgpuBackend.runHalfProgram(halfBinary(a, b, opType));
+    }
     if (supportsComplex && a.dtype === 'complex64') {
       const aData = webgpuBackend.tensorMap.get(a.dataId);
       const bData = webgpuBackend.tensorMap.get(b.dataId);

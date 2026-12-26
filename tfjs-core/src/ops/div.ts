@@ -20,7 +20,7 @@ import {RealDiv, RealDivInputs} from '../kernel_names';
 import {Tensor} from '../tensor';
 import {NamedTensorMap} from '../tensor_types';
 import {makeTypesMatch} from '../tensor_util';
-import {convertToTensor} from '../tensor_util_env';
+import {arithmeticInputs} from '../tensor_util_env';
 import {TensorLike} from '../types';
 
 import {floorDiv} from './floorDiv';
@@ -51,8 +51,7 @@ import {op} from './operation';
  * @doc {heading: 'Operations', subheading: 'Arithmetic'}
  */
 function div_<T extends Tensor>(a: Tensor|TensorLike, b: Tensor|TensorLike): T {
-  let $a = convertToTensor(a, 'a', 'div');
-  let $b = convertToTensor(b, 'b', 'div');
+  let [$a, $b] = arithmeticInputs(a, b, 'div');
   [$a, $b] = makeTypesMatch($a, $b);
 
   if ($a.dtype === 'int32' && $b.dtype === 'int32') {

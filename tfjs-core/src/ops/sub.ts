@@ -19,7 +19,7 @@ import {Sub, SubInputs} from '../kernel_names';
 import {Tensor} from '../tensor';
 import {NamedTensorMap} from '../tensor_types';
 import {makeTypesMatch} from '../tensor_util';
-import {convertToTensor} from '../tensor_util_env';
+import {arithmeticInputs} from '../tensor_util_env';
 import {TensorLike} from '../types';
 
 import {op} from './operation';
@@ -48,8 +48,7 @@ import {op} from './operation';
  * @doc {heading: 'Operations', subheading: 'Arithmetic'}
  */
 function sub_<T extends Tensor>(a: Tensor|TensorLike, b: Tensor|TensorLike): T {
-  let $a = convertToTensor(a, 'a', 'sub');
-  let $b = convertToTensor(b, 'b', 'sub');
+  let [$a, $b] = arithmeticInputs(a, b, 'sub');
   [$a, $b] = makeTypesMatch($a, $b);
 
   const inputs: SubInputs = {a: $a, b: $b};

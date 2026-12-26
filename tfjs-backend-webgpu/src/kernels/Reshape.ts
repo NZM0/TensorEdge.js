@@ -27,7 +27,9 @@ export function reshape(
   const {shape} = attrs;
 
   const xSize = util.sizeFromShape(x.shape);
-  const $shape = util.inferFromImplicitShape(shape, xSize);
+  const storage = args.backend.tensorMap.get(x.dataId).storage;
+  const $shape = storage ? storage.viewShape(x.shape, shape) :
+      util.inferFromImplicitShape(shape, xSize);
   const $xSize = util.sizeFromShape($shape);
 
   util.assert(

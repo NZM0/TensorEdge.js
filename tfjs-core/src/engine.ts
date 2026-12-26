@@ -423,6 +423,9 @@ export class Engine implements TensorTracker, DataMover {
 
   moveData(backend: KernelBackend, dataId: DataId) {
     const info = this.state.tensorInfo.get(dataId);
+    if (info.dtype === 'float16') {
+      throw new Error('Cast float16 to float32 before switching backends.');
+    }
     const srcBackend = info.backend;
     const values = this.readSync(dataId);
     const refCount = srcBackend.refCount(dataId);
@@ -545,6 +548,31 @@ export class Engine implements TensorTracker, DataMover {
       // backend and set properties like this.backendName
       // tslint:disable-next-line: no-unused-expression
       this.backend;
+    }
+    // Managed weights validate the operation before any automatic backend move.
+    let managed = false;
+    let usesHalf = attrs?.dtype === 'float16';
+    for (const name in inputs) {
+      const id = inputs[name]?.dataId as ManagedDataId;
+      if (id?.validateStorage) {
+        managed = true;
+        id.validateStorage(kernelName, name, this.backendName, this.isTapeOn());
+      }
+      if (inputs[name]?.dtype === 'float16') usesHalf = true;
+    }
+    if (usesHalf) {
+      if (this.backendName !== 'webgpu' ||
+          (!(managed && kernelName === 'GatherV2') &&
+          !['BatchMatMul', 'Reshape', 'Identity', 'Cast',
+            'Add', 'Sub', 'Multiply', 'RealDiv',
+            'Abs', 'Neg', 'Relu', 'Square', 'Sqrt', 'Rsqrt',
+            'Exp', 'Log', 'Tanh', 'Sigmoid',
+            'Sum', 'Mean', 'Softmax'].includes(kernelName))) {
+        throw new Error(kernelName + ' does not support float16 on ' + this.backendName);
+      }
+      if (this.isTapeOn()) {
+        throw new Error('float16 gradients are not supported yet.');
+      }
     }
     const hasKernel = getKernel(kernelName, this.backendName) != null;
     if (!hasKernel) {
@@ -808,6 +836,9 @@ export class Engine implements TensorTracker, DataMover {
     }
     dtype = dtype || 'float32';
     backend = backend || this.backend;
+    if (dtype === 'float16' && backend !== this.registry['webgpu']) {
+      throw new Error('float16 requires the WebGPU backend.');
+    }
     let backendVals = values as BackendValues;
     if (dtype === 'string' && util.isString(values[0])) {
       backendVals = (values as string[]).map(d => util.encodeString(d));
@@ -856,6 +887,11 @@ export class Engine implements TensorTracker, DataMover {
   makeVariable(
       initialValue: Tensor, trainable = true, name?: string,
       dtype?: DataType): Variable {
+    (initialValue.dataId as ManagedDataId).validateStorage?.(
+        'Variable', 'initialValue', this.backendName, false);
+    if (initialValue.dtype === 'float16' || dtype === 'float16') {
+      throw new Error('float16 variables are not supported yet.');
+    }
     name = name || this.nextVariableId().toString();
     if (dtype != null && dtype !== initialValue.dtype) {
       initialValue = initialValue.cast(dtype);
@@ -1312,4 +1348,8 @@ export function add(a: Tensor, b: Tensor): Tensor {
   // We duplicate Add here to avoid a circular dependency with add.ts.
   const inputs = {a, b};
   return ENGINE.runKernel(Add, inputs as unknown as NamedTensorMap);
+}
+
+interface ManagedDataId {
+  validateStorage?: (op: string, input: string, backend: string, tape: boolean) => void;
 }

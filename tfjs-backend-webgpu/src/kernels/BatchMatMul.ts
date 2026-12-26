@@ -18,6 +18,8 @@
 import {BatchMatMul, BatchMatMulAttrs, BatchMatMulInputs, KernelConfig, KernelFunc} from '@tensorflow/tfjs-core';
 
 import {WebGPUBackend} from '../backend_webgpu';
+import {halfMatMulProgram} from '../half_program';
+import {matMulPlan} from '../precision';
 import {batchMatMulImpl} from './BatchMatMul_impl';
 
 export function batchMatMul(args: {
@@ -29,6 +31,19 @@ export function batchMatMul(args: {
   const {a, b} = inputs;
   const {transposeA, transposeB} = attrs;
 
+  const storage = backend.tensorMap.get(b.dataId).storage;
+  if (storage) {
+    if (transposeA || !transposeB) {
+      storage.fail('BatchMatMul', 'Use matMul(x, w, false, true).', {transposeA, transposeB});
+    }
+    return backend.runStorage(b, a, false, matMulPlan(storage.dtype).accumulator === 'f32');
+  }
+
+  if (a.dtype === 'float16' || b.dtype === 'float16') {
+    const plan = matMulPlan('float16');
+    return backend.runHalfProgram(halfMatMulProgram(
+        a, b, transposeA, transposeB, plan.accumulator));
+  }
   return batchMatMulImpl({a, b, transposeA, transposeB, backend});
 }
 

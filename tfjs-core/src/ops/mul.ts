@@ -20,7 +20,7 @@ import {Multiply, MultiplyInputs} from '../kernel_names';
 import {Tensor} from '../tensor';
 import {NamedTensorMap} from '../tensor_types';
 import {makeTypesMatch} from '../tensor_util';
-import {convertToTensor} from '../tensor_util_env';
+import {arithmeticInputs} from '../tensor_util_env';
 import {TensorLike} from '../types';
 
 import {op} from './operation';
@@ -51,8 +51,7 @@ import {op} from './operation';
  * @doc {heading: 'Operations', subheading: 'Arithmetic'}
  */
 function mul_<T extends Tensor>(a: Tensor|TensorLike, b: Tensor|TensorLike): T {
-  let $a = convertToTensor(a, 'a', 'mul');
-  let $b = convertToTensor(b, 'b', 'mul');
+  let [$a, $b] = arithmeticInputs(a, b, 'mul');
   [$a, $b] = makeTypesMatch($a, $b);
 
   const inputs: MultiplyInputs = {a: $a, b: $b};

@@ -17,6 +17,7 @@
 
 import {KernelConfig, KernelFunc, Neg, NegInputs, TensorInfo, TypedArray} from '@tensorflow/tfjs-core';
 
+import {halfUnary} from '../half_elementwise';
 import {WebGPUBackend} from '../backend_webgpu';
 import {negImplCPU} from '../kernel_utils/shared';
 
@@ -30,6 +31,9 @@ export function neg(args: {inputs: NegInputs, backend: WebGPUBackend}):
   const {inputs, backend} = args;
   const {x} = inputs;
 
+  if (x.dtype === 'float16') {
+    return backend.runHalfProgram(halfUnary(x, UnaryOpType.NEG));
+  }
   if (backend.shouldExecuteOnCPU([x])) {
     const xData = backend.tensorMap.get(x.dataId);
     const [outValues, newShape] =

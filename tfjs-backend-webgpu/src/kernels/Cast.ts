@@ -17,6 +17,7 @@
 import * as tf from '@tensorflow/tfjs-core';
 import {BinaryInputs, Cast, CastAttrs, CastInputs, KernelConfig, KernelFunc, TensorInfo, TypedArray, util} from '@tensorflow/tfjs-core';
 
+import {castProgram} from '../half_program';
 import {WebGPUBackend} from '../backend_webgpu';
 import {castImplCPU} from '../kernel_utils/shared';
 
@@ -33,6 +34,14 @@ export function cast(
   const {inputs, backend, attrs} = args;
   const {x} = inputs;
   const {dtype} = attrs;
+
+  if (x.dtype === 'float16' || dtype === 'float16') {
+    if (x.dtype === dtype) return identity({inputs: {x}, backend});
+    if (x.dtype !== 'float32' && dtype !== 'float32') {
+      throw new Error('float16 cast requires float32.');
+    }
+    return backend.runHalfProgram(castProgram(x, dtype));
+  }
 
   // Casting to complex64.
   if (dtype === 'complex64') {

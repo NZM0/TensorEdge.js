@@ -15,20 +15,51 @@
  * =============================================================================
  */
 
+import {TensorGPUError} from './storage_error';
+
 export class BufferManager {
   private numUsedBuffers = 0;
   private numFreeBuffers = 0;
   private freeBuffers: Map<string, GPUBuffer[]> = new Map();
   private usedBuffers: Map<string, GPUBuffer[]> = new Map();
 
+  // TensorGPU.js diagnostics: cumulative counters for this pool only.
+  public bufferAcquisitions = 0;
+  public bufferReuses = 0;
+  public peakBytesUsed = 0;
   public numBytesUsed = 0;
   public numBytesAllocated = 0;
+
+  maxCPUCacheBytes = 64 * 1024 * 1024;
+  maxGPUCacheBytes = 16 * 1024 * 1024;
+  maxPoolBytes = 64 * 1024 * 1024;
+  maxBufferBytes = 128 * 1024 * 1024;
+  transferBytes = 4 * 1024 * 1024;
+
+  trimPool(limit = 0) {
+    for (const buffers of this.freeBuffers.values()) {
+      while (buffers.length && this.numBytesAllocated - this.numBytesUsed > limit) {
+        const buffer = buffers.pop()!;
+        this.numBytesAllocated -= buffer.size;
+        this.numFreeBuffers--;
+        buffer.destroy();
+      }
+    }
+  }
 
   constructor(private device: GPUDevice) {}
 
   acquireBuffer(
       size: number, usage: GPUBufferUsageFlags, mappedAtCreation = false,
       reuse = true) {
+    const limits = this.device.limits;
+    const limit = usage & GPUBufferUsage.STORAGE ?
+        Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize) :
+        limits.maxBufferSize;
+    if (size > limit) {
+      throw new TensorGPUError('TG_BUFFER_LIMIT_EXCEEDED', 'acquireBuffer',
+          'Reduce the allocation or use row chunks.', {size, limit, usage});
+    }
     let buffer;
     const key = getBufferKey(size, usage);
 
@@ -37,9 +68,10 @@ export class BufferManager {
         this.freeBuffers.set(key, []);
       }
 
-      if (this.freeBuffers.get(key).length > 0) {
-        buffer = this.freeBuffers.get(key).pop();
+      if (this.freeBuffers.get(key)!.length > 0) {
+        buffer = this.freeBuffers.get(key)!.pop();
         this.numFreeBuffers--;
+        this.bufferReuses++;
       } else {
         buffer = this.device.createBuffer({size, usage, mappedAtCreation});
         this.numBytesAllocated += size;
@@ -55,22 +87,20 @@ export class BufferManager {
     this.usedBuffers.get(key).push(buffer);
     this.numUsedBuffers++;
     this.numBytesUsed += size;
+    this.bufferAcquisitions++;
+    this.peakBytesUsed = Math.max(this.peakBytesUsed, this.numBytesUsed);
 
     return buffer;
   }
 
   releaseBuffer(buffer: GPUBuffer, reuse = true) {
-    if (this.freeBuffers.size === 0) {
-      return;
-    }
-
     const size = buffer.size;
     const usage = buffer.usage;
 
     const key = getBufferKey(size, usage);
     const bufferArray = this.usedBuffers.get(key);
-    const index = bufferArray.indexOf(buffer);
-    if (index < 0) {
+    const index = bufferArray?.indexOf(buffer) ?? -1;
+    if (!bufferArray || index < 0) {
       throw new Error('Cannot find the buffer in buffer manager');
     }
     bufferArray[index] = bufferArray[bufferArray.length - 1];
@@ -78,8 +108,9 @@ export class BufferManager {
     this.numUsedBuffers--;
     this.numBytesUsed -= size;
 
-    if (reuse) {
-      this.freeBuffers.get(key).push(buffer);
+    const free = this.freeBuffers.get(key);
+    if (reuse && free && this.numBytesAllocated - this.numBytesUsed <= this.maxPoolBytes) {
+      free.push(buffer);
       this.numFreeBuffers++;
     } else {
       buffer.destroy();
@@ -112,6 +143,9 @@ export class BufferManager {
     this.usedBuffers = new Map();
     this.numUsedBuffers = 0;
     this.numFreeBuffers = 0;
+    this.bufferAcquisitions = 0;
+    this.bufferReuses = 0;
+    this.peakBytesUsed = 0;
     this.numBytesUsed = 0;
     this.numBytesAllocated = 0;
   }

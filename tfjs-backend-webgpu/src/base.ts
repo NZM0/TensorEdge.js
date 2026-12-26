@@ -31,14 +31,21 @@ if (isWebGPUSupported()) {
     };
 
     const adapter = await navigator.gpu.requestAdapter(gpuDescriptor);
+    // TensorGPU.js: request native half precision only on capable adapters.
+    if (!adapter) {
+      throw new Error('TensorGPU.js: WebGPU adapter unavailable.');
+    }
     const deviceDescriptor: GPUDeviceDescriptor = {};
 
-    const requiredFeatures = [];
+    const requiredFeatures: GPUFeatureName[] = [];
+    if (adapter.features.has('shader-f16')) {
+      requiredFeatures.push('shader-f16');
+    }
     if (adapter.features.has('timestamp-query')) {
       requiredFeatures.push('timestamp-query');
     }
     if (adapter.features.has('bgra8unorm-storage')) {
-      requiredFeatures.push(['bgra8unorm-storage']);
+      requiredFeatures.push('bgra8unorm-storage');
     }
     deviceDescriptor.requiredFeatures =
         requiredFeatures as Iterable<GPUFeatureName>;

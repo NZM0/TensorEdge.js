@@ -439,7 +439,7 @@ export function getTypedArrayFromDType<D extends NumericDataType>(
 export function getArrayFromDType<D extends DataType>(
     dtype: D, size: number): DataTypeMap[D] {
   let values = null;
-  if (dtype == null || dtype === 'float32') {
+  if (dtype == null || dtype === 'float16' || dtype === 'float32') {
     values = new Float32Array(size);
   } else if (dtype === 'int32') {
     values = new Int32Array(size);
@@ -465,6 +465,7 @@ export function checkConversionForErrors<D extends DataType>(
 
 /** Returns true if the dtype is valid. */
 export function isValidDtype(dtype: DataType): boolean {
+  if (dtype === 'float16') return true;
   return dtype === 'bool' || dtype === 'complex64' || dtype === 'float32' ||
       dtype === 'int32' || dtype === 'string';
 }
@@ -490,6 +491,7 @@ export function hasEncodingLoss(oldType: DataType, newType: DataType): boolean {
 }
 
 export function bytesPerElement(dtype: DataType): number {
+  if (dtype === 'float16') return 2;
   if (dtype === 'float32' || dtype === 'int32') {
     return 4;
   } else if (dtype === 'complex64') {
@@ -645,7 +647,7 @@ export function makeOnesTypedArray<D extends DataType>(
 
 export function makeZerosTypedArray<D extends DataType>(
     size: number, dtype: D): DataTypeMap[D] {
-  if (dtype == null || dtype === 'float32' || dtype === 'complex64') {
+  if (dtype == null || dtype === 'float16' || dtype === 'float32' || dtype === 'complex64') {
     return new Float32Array(size) as DataTypeMap[D];
   } else if (dtype === 'int32') {
     return new Int32Array(size) as DataTypeMap[D];
@@ -744,4 +746,33 @@ export function isPromise(object: any): object is Promise<unknown> {
   //  patch the async calls, so it is possible the obj (patched) is
   //  comparing to a pre-patched Promise.
   return object && object.then && typeof object.then === 'function';
+}
+
+// TensorGPU.js: round a float32 host view to IEEE binary16, ties to even.
+// Keep the byte representation separate from the decoded JS values.
+export function binary16Bits(values: Float32Array): Uint16Array {
+  const input = new Uint32Array(values.buffer, values.byteOffset, values.length);
+  const output = new Uint16Array(input.length);
+  for (let i = 0; i < input.length; ++i) {
+    const word = input[i];
+    const sign = (word >>> 16) & 0x8000;
+    const exponent = (word >>> 23) & 255;
+    const fraction = word & 0x7fffff;
+    if (exponent > 142) {
+      output[i] = sign | (exponent === 255 && fraction ? 0x7e00 : 0x7c00);
+    } else if (exponent < 102) {
+      output[i] = sign;
+    } else {
+      const shift = exponent < 113 ? 126 - exponent : 13;
+      const bits = exponent < 113 ? fraction | 0x800000 : fraction;
+      const truncated = bits >>> shift;
+      const remainder = bits & ((1 << shift) - 1);
+      const halfway = 1 << (shift - 1);
+      const round = remainder > halfway ||
+          (remainder === halfway && (truncated & 1) === 1);
+      const base = exponent < 113 ? 0 : (exponent - 112) << 10;
+      output[i] = sign | (base + truncated + Number(round));
+    }
+  }
+  return output;
 }
