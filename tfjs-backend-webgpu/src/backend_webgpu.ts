@@ -336,6 +336,7 @@ export class WebGPUBackend extends KernelBackend {
 
   submitQueue() {
     this.queue.submit([this.commandEncoder.finish()]);
+    this.bufferManager.recordSubmission();
     this.commandEncoder = null;
     this.dispatchCountInPass = 0;
 
@@ -807,7 +808,23 @@ export class WebGPUBackend extends KernelBackend {
         GPUBufferUsage.COPY_DST;
     if (tensorData.values) {
       buffer = this.bufferManager.acquireBuffer(size, usage, true);
-      if (buffer.mapState === 'unmapped') {
+      if (buffer.mapState === 'unmapped' && size > 0 &&
+          size <= this.bufferManager.directUploadBytes) {
+        // Only buffers returned to the pool after submission are eligible.
+        // Preserve typed-array view offsets and expand bool to GPU i32.
+        try {
+          const src = tensorData.values as TypedArray;
+          const values = tensorData.dtype === 'float32' ?
+              (src instanceof Float32Array ? src : new Float32Array(src)) :
+              (src instanceof Int32Array ? src : new Int32Array(src));
+          if (values.byteLength !== size) throw new Error('Invalid upload length.');
+          this.queue.writeBuffer(buffer, 0, values);
+          this.bufferManager.recordDirectUpload(size);
+        } catch (error) {
+          this.bufferManager.releaseBuffer(buffer, false);
+          throw error;
+        }
+      } else if (buffer.mapState === 'unmapped') {
         const stagingBuffer = this.bufferManager.acquireBuffer(
             size, GPUBufferUsage.MAP_WRITE | GPUBufferUsage.COPY_SRC, true,
             false);
@@ -846,6 +863,10 @@ export class WebGPUBackend extends KernelBackend {
   private halfPipelines = new Map<string, GPUComputePipeline>();
 
   // Opt-in policy for managed, unquantized FP16 matrices only.
+  lastQuantizedSelection: ReturnType<typeof storageProgram>['selection'] = null;
+  quantizedVectorWidth: 1|4|'auto' = 1;
+  quantizedThreadsPerOutput: 1|2|4|8|16|32|64|'auto' = 1;
+  quantizedGroupScale: boolean|'auto' = false;
   quantizedMatMul: 'scalar'|'packed' = 'scalar';
   mixedStorage: 'off'|'round'|'fp32' = 'off';
 
@@ -910,14 +931,32 @@ export class WebGPUBackend extends KernelBackend {
     }
   }
 
+  private storageBatchDepth = 0;
+
+  /** Scope batching to synchronous command recording on this backend. */
+  withStorageBatch<T>(fn: () => T): T {
+    this.storageBatchDepth++;
+    try {
+      return fn();
+    } finally {
+      if (--this.storageBatchDepth === 0 && this.commandEncoder) {
+        this.endComputePassEncoder();
+        this.submitQueue();
+      }
+    }
+  }
+
   runStorage(weight: TensorInfo, input: TensorInfo, gather: boolean, mixed = true,
              target?: {result: TensorInfo, first: number}): TensorInfo {
     const storage = this.tensorMap.get(weight.dataId).storage!;
     const mode = !target && storage.dtype === 'float16' && !storage.quant &&
         (gather || input.dtype === 'float32') ? this.mixedStorage : 'off';
-    const {shape, count, key, code, passes, dtype} =
+    const {shape, count, key, code, passes, dtype, selection} =
         storageProgram(storage, weight, input, gather, mixed, this.device.limits, mode,
-                       !target && this.quantizedMatMul === 'packed');
+                       !target && this.quantizedMatMul === 'packed',
+                       this.quantizedVectorWidth, this.quantizedThreadsPerOutput,
+                       this.quantizedGroupScale);
+    if (selection && count && passes.length) this.lastQuantizedSelection = selection;
     if (!count || !passes.length) {
       return this.makeTensorInfo(shape, dtype, new Float32Array(count));
     }
@@ -939,6 +978,9 @@ export class WebGPUBackend extends KernelBackend {
       this.uploadToGPU(result.dataId);
       this.ensureCommandEncoderReady();
       this.endComputePassEncoder();
+      const batch = this.storageBatchDepth > 0 && !target &&
+          !this.tensorMap.get(input.dataId).external;
+      let completed = false;
       try {
         for (const {buffer, scales, dims, work, x, y} of passes) {
           // Use the existing output stride and column offset uniforms.
@@ -964,8 +1006,19 @@ export class WebGPUBackend extends KernelBackend {
           pass.dispatchWorkgroups(x, y);
           pass.end();
         }
+        if (batch) {
+          // Keep all chunks (including scales) and standard operands alive.
+          this.commandQueueOwnedIds.add(weight.dataId);
+          this.commandQueueOwnedIds.add(input.dataId);
+          this.commandQueueOwnedIds.add(result.dataId);
+          this.dispatchCountInPass += passes.length;
+        }
+        completed = true;
       } finally {
-        this.submitQueue();
+        if (!completed || !batch || this.dispatchCountInPass >=
+            (env().get('WEBGPU_DEFERRED_SUBMIT_BATCH_SIZE') as number)) {
+          this.submitQueue();
+        }
       }
       return result;
     } catch (error) {

@@ -98,7 +98,7 @@ export function cacheInfo(weight: import('./weights').Weight) {
  * Selects the WebGPU implementation for subsequent quantized projections.
  * Packed uses aligned INT8/INT4 groups of 32 and float32 activations. Other
  * shapes, streaming targets and formats retain the scalar implementation.
- * This does not repack weights or change their dtype.
+ * Resets tuning, including Auto and grouped scaling. Does not repack weights or change dtype.
  * @param mode Use scalar (default) or packed. Requires the WebGPU backend.
  * @throws If the backend is inactive or the mode is invalid.
  */
@@ -106,10 +106,97 @@ export function setQuantizedMatMul(mode: 'scalar'|'packed'): void {
     if (mode !== 'scalar' && mode !== 'packed') {
         throw new TypeError('Expected scalar or packed for quantized MatMul.');
     }
-    activeBackend().quantizedMatMul = mode;
+    const gpu = activeBackend();
+    gpu.quantizedMatMul = mode;
+    gpu.quantizedVectorWidth = 1;
+    gpu.quantizedThreadsPerOutput = 1;
+    gpu.quantizedGroupScale = false;
 }
 
 /** Returns the requested policy, including when a shape requires fallback. */
 export function getQuantizedMatMul(): 'scalar'|'packed' {
     return activeBackend().quantizedMatMul;
 }
+
+/** Optional overrides for resident group-32 projections. Omitted fields are preserved. */
+export interface OptimizationPolicy {
+    quantizedMatMul?: 'auto'|{
+        packed?: boolean;
+        vectorWidth?: 1|4|'auto';
+        /** Power of two up to the 64 lanes in a workgroup. */
+        threadsPerOutput?: 1|2|4|8|16|32|64|'auto';
+        /** Sum each group of 32 products before multiplying by its shared scale. */
+        groupScale?: boolean|'auto';
+    };
+}
+
+/** Copy the active backend's requested policy. Safe to serialize with JSON.stringify. */
+export function getOptimizationPolicy() {
+    const gpu = activeBackend();
+    return {
+        quantizedMatMul: {
+            packed: gpu.quantizedMatMul === 'packed',
+            vectorWidth: gpu.quantizedVectorWidth,
+            threadsPerOutput: gpu.quantizedThreadsPerOutput,
+            groupScale: gpu.quantizedGroupScale
+        }
+    };
+}
+
+/**
+ * Return a copy of the last nonempty quantized projection selection, or null.
+ * This is a kernel selection, not evidence of GPU completion. Gather is excluded.
+ */
+export function getLastQuantizedMatMul() {
+    const selected = activeBackend().lastQuantizedSelection;
+    return selected ? {...selected} : null;
+}
+
+/**
+ * Configure subsequent resident quantized MatMul calls. Use {quantizedMatMul: 'auto'}
+ * to select all three tuning fields by shape, or 'auto' on individual fields.
+ * Auto uses T8 V4 grouped from width 256 on compatible projections. It never
+ * benchmarks, changes memory limits, or silently weakens explicit tuning.
+ * Tuning selects packed
+ * unless packed is explicitly false. Restore by passing a previous snapshot.
+ * A nontrivial tuning requires FP32, group size 32 and a multiple-of-32 width.
+ * Gather and ordinary float weights are unaffected. The setting is backend-wide.
+ * @example
+ * tf.webgpu.setOptimizationPolicy({
+ *     quantizedMatMul: {vectorWidth: 4, threadsPerOutput: 8}
+ * });
+ * @throws TypeError for unsupported settings, without changing the current policy.
+ */
+export function setOptimizationPolicy(options: OptimizationPolicy): void {
+    const gpu = activeBackend();
+    const validate = (value: unknown, keys: string[]) => {
+        if (!value || typeof value !== 'object' || Array.isArray(value) ||
+            (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) ||
+            Object.keys(value).some(key => !keys.includes(key))) {
+            throw new TypeError('Invalid WebGPU optimization policy.');
+        }
+    };
+    validate(options, ['quantizedMatMul']);
+    if (!Object.prototype.hasOwnProperty.call(options, 'quantizedMatMul')) return;
+    const overrides = options.quantizedMatMul === 'auto' ?
+        {packed: true, vectorWidth: 'auto', threadsPerOutput: 'auto', groupScale: 'auto'} as const :
+        options.quantizedMatMul;
+    validate(overrides, ['packed', 'vectorWidth', 'threadsPerOutput', 'groupScale']);
+    const current = getOptimizationPolicy().quantizedMatMul;
+    const {vectorWidth, threadsPerOutput, groupScale} = {...current, ...overrides};
+    const tuned = vectorWidth !== 1 || threadsPerOutput !== 1 || groupScale;
+    const packed = Object.prototype.hasOwnProperty.call(overrides, 'packed') ?
+        overrides!.packed : tuned || current.packed;
+    if ((vectorWidth !== 'auto' && vectorWidth !== 1 && vectorWidth !== 4) ||
+        (threadsPerOutput !== 'auto' && ![1, 2, 4, 8, 16, 32, 64].includes(threadsPerOutput)) ||
+        (groupScale !== 'auto' && typeof groupScale !== 'boolean') ||
+        typeof packed !== 'boolean' || (tuned && !packed)) {
+        throw new TypeError('Use auto or explicit vectorWidth 1/4 and threadsPerOutput 1/2/4/8/16/32/64, boolean groupScale. Tuning requires packed=true.');
+    }
+    gpu.quantizedMatMul = packed ? 'packed' : 'scalar';
+    gpu.quantizedVectorWidth = vectorWidth;
+    gpu.quantizedThreadsPerOutput = threadsPerOutput;
+    gpu.quantizedGroupScale = groupScale;
+}
+
+export {gelu, rmsNorm, FusedOptions, RmsNormOptions} from './edge_nn';

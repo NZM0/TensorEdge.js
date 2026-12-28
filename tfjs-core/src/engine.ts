@@ -710,7 +710,10 @@ export class Engine implements TensorTracker, DataMover {
         if (!isTapeOn) {
           return;
         }
-        saved = tensors.map(tensor => this.keep(this.clone(tensor)));
+        // A second save replaces the previous set in customGrad.
+        const next = this.saveTensorsForBackwardMode(tensors);
+        for (const tensor of saved) tensor.dispose();
+        saved = next;
       };
 
       kernelFunc = () => {
@@ -734,24 +737,30 @@ export class Engine implements TensorTracker, DataMover {
         kernelParams.backwardsFunc;
 
     let kernelProfile: KernelProfile;
-    this.scopedRun(
-        // Stop recording to a tape when running a kernel.
-        () => this.state.kernelDepth++, () => this.state.kernelDepth--, () => {
-          if (!this.ENV.getBool('DEBUG') && !this.state.profiling) {
-            outputs = kernelFunc();
-          } else {
-            kernelProfile = this.profiler.profileKernel(
-                kernelOrScopeName, inputs, () => kernelFunc());
-            if (this.ENV.getBool('DEBUG')) {
-              this.profiler.logKernelProfile(kernelProfile);
+    try {
+      this.scopedRun(
+          // Stop recording to a tape when running a kernel.
+          () => this.state.kernelDepth++, () => this.state.kernelDepth--, () => {
+            if (!this.ENV.getBool('DEBUG') && !this.state.profiling) {
+              outputs = kernelFunc();
+            } else {
+              kernelProfile = this.profiler.profileKernel(
+                  kernelOrScopeName, inputs, () => kernelFunc());
+              if (this.ENV.getBool('DEBUG')) {
+                this.profiler.logKernelProfile(kernelProfile);
+              }
+              outputs = kernelProfile.outputs;
             }
-            outputs = kernelProfile.outputs;
-          }
-        });
+          });
 
-    if (isTapeOn) {
-      this.addTapeNode(
-          kernelOrScopeName, inputs, outputs, backwardsFunc, saved, attrs);
+      if (isTapeOn) {
+        this.addTapeNode(
+            kernelOrScopeName, inputs, outputs, backwardsFunc, saved, attrs);
+      }
+    } catch (error) {
+      // A failing custom kernel may have saved tensors before tape registration.
+      for (const tensor of saved) tensor.dispose();
+      throw error;
     }
 
     if (this.state.profiling) {
@@ -777,8 +786,14 @@ export class Engine implements TensorTracker, DataMover {
    * @param tensors the list of tensors to save.
    */
   private saveTensorsForBackwardMode(tensors: Tensor[]): Tensor[] {
-    const saved = tensors.map(tensor => this.keep(this.clone(tensor)));
-    return saved;
+    const saved: Tensor[] = [];
+    try {
+      for (const tensor of tensors) saved.push(this.keep(this.clone(tensor)));
+      return saved;
+    } catch (error) {
+      for (const tensor of saved) tensor.dispose();
+      throw error;
+    }
   }
 
   /**
@@ -1147,47 +1162,56 @@ export class Engine implements TensorTracker, DataMover {
       throw new Error(`dy must have 'float32' dtype, but has '${dy.dtype}'`);
     }
 
-    const y = this.scopedRun(
-        () => this.startTape(), () => this.endTape(),
-        () => this.tidy('forward', f));
+    // Higher derivatives share the outer tape. A grad() called during
+    // first-order backward can start a separate tape, so retain the owner.
+    const owner = this.state.gradientDepth === 0;
+    const previous = this.state.activeTape;
+    let tape: TapeNode[];
+    try {
+      return this.tidy('gradientScope', () => {
+        const y = this.scopedRun(
+            () => {
+              this.startTape();
+              tape = this.state.activeTape;
+            }, () => this.endTape(),
+            () => this.tidy('forward', f));
 
-    util.assert(
-        y instanceof Tensor,
-        () => 'The result y returned by f() must be a tensor.');
-    // Filter out the nodes that don't connect x => y.
-    const filteredTape = getFilteredNodesXToY(this.state.activeTape, xs, y);
-    if (!allowNoGradients && filteredTape.length === 0 && xs.length > 0) {
-      throw new Error(
-          'Cannot compute gradient of y=f(x) with respect to x. Make sure ' +
-          'that the f you passed encloses all operations that lead from x ' +
-          'to y.');
-    }
+        util.assert(
+            y instanceof Tensor,
+            () => 'The result y returned by f() must be a tensor.');
+        // Filter out the nodes that don't connect x => y.
+        const filteredTape = getFilteredNodesXToY(tape, xs, y);
+        if (!allowNoGradients && filteredTape.length === 0 && xs.length > 0) {
+          throw new Error(
+              'Cannot compute gradient of y=f(x) with respect to x. Make sure ' +
+              'that the f you passed encloses all operations that lead from x ' +
+              'to y.');
+        }
 
-    return this.tidy('backward', () => {
-      const accumulatedGradientMap: {[tensorId: number]: Tensor} = {};
-      accumulatedGradientMap[y.id] = (dy == null) ? ones(y.shape) : dy;
+        return this.tidy('backward', () => {
+          const accumulatedGradientMap: {[tensorId: number]: Tensor} = {};
+          accumulatedGradientMap[y.id] = (dy == null) ? ones(y.shape) : dy;
 
-      // Backprop gradients through the filtered nodes.
-      backpropagateGradients(
-          accumulatedGradientMap, filteredTape,
-          // Pass the tidy function to avoid circular dep with `tape.ts`.
-          f => this.tidy(f as ScopeFn<Tensor>),
-          // Pass an add function to avoide a circular dep with `tape.ts`.
-          add);
-      const grads = xs.map(x => accumulatedGradientMap[x.id]);
+          // Backprop gradients through the filtered nodes.
+          backpropagateGradients(
+              accumulatedGradientMap, filteredTape,
+              // Pass the tidy function to avoid circular dep with `tape.ts`.
+              f => this.tidy(f as ScopeFn<Tensor>),
+              // Pass an add function to avoide a circular dep with `tape.ts`.
+              add);
+          const grads = xs.map(x => accumulatedGradientMap[x.id]);
 
-      if (this.state.gradientDepth === 0) {
-        // This means that we are not computing higher-order gradients
-        // and can clean up the tape.
-        this.state.activeTape.forEach(node => {
-          for (const tensor of node.saved) {
-            tensor.dispose();
-          }
+          return {value: y, grads};
         });
-        this.state.activeTape = null;
+      });
+    } finally {
+      if (owner && tape) {
+        this.state.activeTape = previous;
+        for (const node of tape) {
+          for (const tensor of node.saved) tensor.dispose();
+        }
       }
-      return {value: y, grads};
-    });
+    }
   }
 
   customGrad<T extends Tensor>(f: CustomGradientFunc<T>):

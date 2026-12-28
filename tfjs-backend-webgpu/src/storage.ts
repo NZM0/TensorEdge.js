@@ -12,9 +12,20 @@ export {TensorGPUError};
 export interface MemoryPolicy {
     maxBufferBytes: number;
     transferBytes: number;
+    /** Idle GPU buffer budget. Default 64 MiB. Zero disables retention.
+     * Infinity removes only this cap. Device limits and explicit trimming remain.
+     */
     maxPoolBytes: number;
     maxCPUCacheBytes: number;
     maxGPUCacheBytes: number;
+    /** Max size of a reused standard tensor upload via writeBuffer. Zero disables. */
+    directUploadBytes?: number;
+    /** Soft target for managed GPU allocation. Zero disables proactive trimming. */
+    trimAboveBytes?: number;
+    /** Idle bytes allowed during soft trimming. No preallocation. Default zero. */
+    trimReserveBytes?: number;
+    /** Evict by bucket (legacy) or oldest idle release first. */
+    poolEviction?: 'bucket'|'lru';
 }
 
 /** Creation options for a resident matrix. The logical dtype and storage format are independent. */
@@ -59,29 +70,74 @@ function bytes(name: string, value: number, zero = false) {
 }
 
 /** Returns a snapshot of the active WebGPU memory limits in bytes. */
-export function getMemoryPolicy(): MemoryPolicy {
+export function getMemoryPolicy(): Required<MemoryPolicy> {
     const {maxBufferBytes, transferBytes, maxPoolBytes, maxCPUCacheBytes, maxGPUCacheBytes} = active().bufferManager;
-    return {maxBufferBytes, transferBytes, maxPoolBytes, maxCPUCacheBytes, maxGPUCacheBytes};
+    const {directUploadBytes, trimAboveBytes, trimReserveBytes, poolEviction} = active().bufferManager;
+    return {maxBufferBytes, transferBytes, maxPoolBytes, maxCPUCacheBytes, maxGPUCacheBytes,
+        directUploadBytes, trimAboveBytes, trimReserveBytes, poolEviction};
 }
 
 /**
  * Changes only the specified backend limits. Existing matrices keep their layout.
  * Lowering the pool or cache budgets can immediately release unused buffers or rows.
- * @param policy Byte limits. Use getMemoryPolicy() to save and restore all settings.
+ * Soft trimming may retain up to min(trimReserveBytes, maxPoolBytes) even
+ * above trimAboveBytes. Explicit clearBufferPool() ignores this allowance.
+ * @param policy Memory limits and idle eviction order. Use getMemoryPolicy() to save and restore all settings.
  */
-export function setMemoryPolicy(policy: Partial<MemoryPolicy>) {
-    options(policy, ['maxBufferBytes', 'transferBytes', 'maxPoolBytes', 'maxCPUCacheBytes', 'maxGPUCacheBytes']);
+export function setMemoryPolicy(policy: Partial<MemoryPolicy> = {}) {
+    options(policy, ['maxBufferBytes', 'transferBytes', 'maxPoolBytes', 'maxCPUCacheBytes', 'maxGPUCacheBytes',
+        'directUploadBytes', 'trimAboveBytes', 'trimReserveBytes', 'poolEviction']);
+    if (!Object.keys(policy).length) return;
     const next = {...getMemoryPolicy(), ...policy};
     bytes('maxBufferBytes', next.maxBufferBytes);
     bytes('transferBytes', next.transferBytes);
-    bytes('maxPoolBytes', next.maxPoolBytes, true);
+    if (next.maxPoolBytes !== Infinity) {
+        bytes('maxPoolBytes', next.maxPoolBytes, true);
+    }
     bytes('maxCPUCacheBytes', next.maxCPUCacheBytes, true);
     bytes('maxGPUCacheBytes', next.maxGPUCacheBytes, true);
+    bytes('directUploadBytes', next.directUploadBytes, true);
+    bytes('trimAboveBytes', next.trimAboveBytes, true);
+    bytes('trimReserveBytes', next.trimReserveBytes, true);
+    if (next.poolEviction !== 'bucket' && next.poolEviction !== 'lru') {
+        throw new TensorGPUError('TG_STORAGE_CONFIG', 'poolEviction', 'Expected bucket or lru.');
+    }
     const pool = active().bufferManager;
-    cachePools(pool).cpu.setLimit(next.maxCPUCacheBytes);
-    cachePools(pool).gpu.setLimit(next.maxGPUCacheBytes);
+    if (next.maxCPUCacheBytes !== pool.maxCPUCacheBytes) cachePools(pool).cpu.setLimit(next.maxCPUCacheBytes);
+    if (next.maxGPUCacheBytes !== pool.maxGPUCacheBytes) cachePools(pool).gpu.setLimit(next.maxGPUCacheBytes);
+    const trim = next.maxPoolBytes < pool.maxPoolBytes;
     Object.assign(pool, next);
-    pool.trimPool(next.maxPoolBytes);
+    if (trim) pool.trimPool(next.maxPoolBytes);
+}
+
+/**
+ * Let resident weight kernels share submissions with adjacent WebGPU operations.
+ * Use a synchronous callback. Readbacks, streaming and the backend batch threshold
+ * can flush earlier. The outer scope submits remaining work even on exceptions.
+ * No GPU completion wait is added. Deferred disposal may increase peak usage.
+ * @example
+ * const y = tf.webgpu.withStorageBatch(() => tf.tidy(() => model.apply(x)));
+ */
+export function withStorageBatch<T>(fn: () => T): T {
+    return active().withStorageBatch(fn);
+}
+
+/**
+ * Start an opt-in WebGPU allocation interval on the active backend.
+ * Only one interval may be active per backend. End it before backend disposal.
+ * Includes all managed work on that backend, even across awaits.
+ * The sum of bytesAtPeak is the first simultaneous peak, including free pool.
+ * Storage includes weights, KV and intermediates. No OS footprint is inferred.
+ * @example
+ * const monitor = tf.webgpu.beginMemoryProfile();
+ * try {
+ *     await runInference();
+ * } finally {
+ *     console.log(monitor.end());
+ * }
+ */
+export function beginMemoryProfile() {
+    return active().bufferManager.beginMemoryProfile();
 }
 
 /** Reports managed buffer and cache accounting. Device-wide memory usage is outside this API. */
@@ -94,6 +150,7 @@ export function memory() {
         pooledBytes: pool.numBytesAllocated - pool.numBytesUsed,
         allocatedBytes: pool.numBytesAllocated,
         peakUsedBytes: pool.peakBytesUsed,
+        peakAllocatedBytes: pool.peakAllocatedBytes,
         usedBuffers: pool.getNumUsedBuffers(),
         pooledBuffers: pool.getNumFreeBuffers()
     };
@@ -572,4 +629,78 @@ export function dequantize(t: Tensor, config: {dtype?: 'float16'|'float32'} = {}
         gpu.disposeData(result.dataId);
         throw error;
     }
+}
+
+/**
+ * Create a model-local CPU LRU for immutable, numbered rows. All owners
+ * share maxCPUCacheBytes with paged weights. Only payload bytes are charged.
+ * Use one instance per source and layout. Call clear() on model disposal.
+ * @param maxBytes Local payload ceiling, in multiples of four. Zero disables.
+ */
+export function createRowCache(maxBytes: number) {
+    bytes('maxBytes', maxBytes, true);
+    const pool = cachePools(active().bufferManager).cpu;
+    const rows = new Map<number, Uint8Array>();
+    const owner = {
+        limits: {cpu: maxBytes, gpu: 0},
+        sizes: {cpu: 0, gpu: 0},
+        stats: {evictions: 0, hits: 0, misses: 0}
+    };
+
+    function validate(id: number, parts: Uint8Array[]) {
+        if (!Number.isSafeInteger(id) || id < 0 || !parts.length ||
+            parts.some(part => !(part instanceof Uint8Array) || !part.byteLength)) {
+            throw new TensorGPUError('TG_STORAGE_CONFIG', 'rowCache',
+                'Expected a non-negative row ID and nonempty Uint8Array parts.');
+        }
+        return parts.reduce((sum, part) => sum + part.byteLength, 0);
+    }
+
+    return {
+        /** Copy an existing row into caller-owned views. A miss leaves them untouched. */
+        readInto(id: number, ...parts: Uint8Array[]): boolean {
+            const size = validate(id, parts);
+            const row = rows.get(id);
+            if (!row) {
+                owner.stats.misses++;
+                return false;
+            }
+            if (size !== row.byteLength) {
+                throw new TensorGPUError('TG_STORAGE_CONFIG', 'rowCache',
+                    'Destination size differs from stored row.', {id, size, expected: row.byteLength});
+            }
+            pool.touch(row);
+            owner.stats.hits++;
+            let offset = 0;
+            for (const part of parts) {
+                part.set(row.subarray(offset, offset + part.byteLength));
+                offset += part.byteLength;
+            }
+            return true;
+        },
+
+        /** Copy a complete row once. Existing immutable IDs keep their original bytes. */
+        put(id: number, ...parts: Uint8Array[]) {
+            const size = validate(id, parts);
+            if (size > maxBytes || rows.has(id)) return;
+            const row = new Uint8Array(size);
+            let offset = 0;
+            for (const part of parts) {
+                row.set(part, offset);
+                offset += part.byteLength;
+            }
+            rows.set(id, row);
+            pool.add(row, {owner, bytes: size, release: () => { rows.delete(id); }});
+        },
+
+        /** Snapshot cumulative counts. Clearing rows does not reset counters. */
+        info() {
+            return {...owner.stats, rows: rows.size, bytes: owner.sizes.cpu, maxBytes};
+        },
+
+        /** Release this owner's rows only. */
+        clear() {
+            pool.clear(owner);
+        }
+    };
 }

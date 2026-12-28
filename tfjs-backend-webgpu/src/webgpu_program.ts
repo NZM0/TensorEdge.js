@@ -25,6 +25,8 @@ export enum PixelsOpType {
 }
 
 export interface WebGPUProgram {
+  /** Explicit opt-in for native f16 bindings. Arithmetic remains shader-defined. */
+  nativeHalfStorage?: boolean;
   // Whether to use atomic built-in functions.
   atomic?: boolean;
   // dispatch specifies geometry of thread groups - derived from dispatchLayout.
@@ -343,6 +345,7 @@ function makeShader(
   sources.push(program.getUserCode());
   const useGlobalIndex = isFlatDispatchLayout(program);
   sources.push(getStartHeaderString(useGlobalIndex, program));
+  if (program.nativeHalfStorage) sources.unshift('enable f16;');
   const source = sources.join('\n');
   return source;
 }
@@ -351,6 +354,15 @@ export function makeShaderKey<R extends Rank>(
     program: WebGPUProgram, inputsData: InputInfo[],
     output: TensorInfo): string {
   let key = program.shaderKey;
+  if (program.nativeHalfStorage) {
+    if (program.pixelsOpType != null || program.atomic) {
+      throw new Error('Native half storage requires a non-atomic compute program.');
+    }
+    key += '_native_half_storage';
+  } else if (output.dtype === 'float16' ||
+             inputsData.some(input => input.dtype === 'float16')) {
+    throw new Error('This WebGPU program does not support float16 storage.');
+  }
   if (program.pixelsOpType != null) {
     return key;
   }
@@ -780,6 +792,7 @@ function isFlatDispatch(program: WebGPUProgram): boolean {
 }
 
 export function dataTypeToGPUType(type: DataType, component = 1) {
+  if (type === 'float16') return typeSnippet(component, 'f16');
   if (type === 'float32') {
     return typeSnippet(component, 'f32');
   } else if (type === 'int32' || type === 'bool') {
