@@ -37,6 +37,17 @@ import {avgPool3DGradConfig} from './kernels/AvgPool3DGrad';
 import {avgPoolGradConfig} from './kernels/AvgPoolGrad';
 import {batchMatMulConfig} from './kernels/BatchMatMul';
 import {batchToSpaceNDConfig} from './kernels/BatchToSpaceND';
+import {uniqueConfig} from './kernels/Unique';
+import {stringSplitConfig} from './kernels/StringSplit';
+import {stringToHashBucketFastConfig} from './kernels/StringToHashBucketFast';
+import {sparseReshapeConfig} from './kernels/SparseReshape';
+import {sparseFillEmptyRowsConfig} from './kernels/SparseFillEmptyRows';
+import {raggedGatherConfig} from './kernels/RaggedGather';
+import {raggedRangeConfig} from './kernels/RaggedRange';
+import {raggedTensorToTensorConfig} from './kernels/RaggedTensorToTensor';
+import {nonMaxSuppressionV4Config} from './kernels/NonMaxSuppressionV4';
+import {bitwiseAndConfig} from './kernels/BitwiseAnd';
+import {staticRegexReplaceConfig} from './kernels/StaticRegexReplace';
 import {bincountConfig} from './kernels/Bincount';
 import {broadcastArgsConfig} from './kernels/BroadcastArgs';
 import {castConfig} from './kernels/Cast';
@@ -202,6 +213,17 @@ const kernelConfigs: KernelConfig[] = [
   avgPoolGradConfig,
   batchMatMulConfig,
   batchToSpaceNDConfig,
+  uniqueConfig,
+  stringSplitConfig,
+  stringToHashBucketFastConfig,
+  sparseReshapeConfig,
+  sparseFillEmptyRowsConfig,
+  raggedGatherConfig,
+  raggedRangeConfig,
+  raggedTensorToTensorConfig,
+  nonMaxSuppressionV4Config,
+  bitwiseAndConfig,
+  staticRegexReplaceConfig,
   bincountConfig,
   broadcastArgsConfig,
   castConfig,

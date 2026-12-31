@@ -31,9 +31,9 @@ if (isWebGPUSupported()) {
     };
 
     const adapter = await navigator.gpu.requestAdapter(gpuDescriptor);
-    // TensorGPU.js: request native half precision only on capable adapters.
+    // TensorEdge.js: request native half precision only on capable adapters.
     if (!adapter) {
-      throw new Error('TensorGPU.js: WebGPU adapter unavailable.');
+      throw new Error('TensorEdge.js: WebGPU adapter unavailable.');
     }
     const deviceDescriptor: GPUDeviceDescriptor = {};
 

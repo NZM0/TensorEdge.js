@@ -20,9 +20,16 @@ export {WebGPUBackend} from './backend_webgpu';
 export type {WebGPUProgram} from './webgpu_program';
 export {webgpu_util};
 
-// TensorGPU.js extension. Keep the original exports intact.
+// TensorEdge.js extension. Keep the original exports intact.
 export * as webgpu from './precision';
 export {openWeights, loadWeights, Weight, WeightModel} from './weights';
 export {saveWeights} from './weight_save';
 export {MemorySink, dataSource} from './weight_io';
 export type {DataSource, DataSink} from './weight_io';
+export {saveCheckpoint, restoreCheckpoint} from './checkpoint';
+export type {CheckpointTarget, CheckpointOptions} from './checkpoint';
+
+export type {LoadOptions, WeightInfo} from './weights';
+export type {SaveOptions, SavedWeights} from './weight_save';
+export type {Input as WeightInput, Files as WeightFiles} from './weight_io';
+export type {FileFormat as WeightFileFormat, OpenOptions, Archive as WeightArchive} from './weight_formats';

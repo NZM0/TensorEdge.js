@@ -26,7 +26,11 @@ export function real(args: {inputs: RealInputs, backend: WebGPUBackend}):
   const {input} = inputs;
   const inputData = backend.tensorMap.get(input.dataId);
 
-  return identity({inputs: {x: inputData.complexTensorInfos.real}, backend});
+  // TensorEdge: a reshape view can have a different shape from its
+  // stored components. Keep the shared data id and retain it exactly once.
+  const component = inputData.complexTensorInfos.real;
+  const x = {...component, shape: input.shape};
+  return identity({inputs: {x}, backend});
 }
 
 export const realConfig: KernelConfig = {

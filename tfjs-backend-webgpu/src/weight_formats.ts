@@ -1,7 +1,7 @@
 import {QuantSpec, quantSpec} from './quantization';
 import {checkRange, dataSource, DataSource, fileResolver, Files, Input, ioError, joinSources} from './weight_io';
 
-export type FileFormat = 'tensorgpu'|'safetensors'|'tfjs'|'raw';
+export type FileFormat = 'tensoredge'|'safetensors'|'tfjs'|'raw';
 export interface OpenOptions {
     format?: FileFormat;
     files?: Files;
@@ -108,7 +108,7 @@ export async function entries(input: Input|Archive, opt: OpenOptions) {
             manifest = decode(await src.read(0, src.byteLength));
         }
     }
-    if (opt.format && !['tfjs', 'raw', 'tensorgpu', 'safetensors'].includes(opt.format)) {
+    if (opt.format && !['tfjs', 'raw', 'tensoredge', 'safetensors'].includes(opt.format)) {
         ioError('Unrecognized file format.');
     }
     const result = new Map<string, Entry>();
@@ -141,7 +141,9 @@ export async function entries(input: Input|Archive, opt: OpenOptions) {
             if (offset !== src.byteLength) ioError('TF.js weight group length mismatch.');
         }
     } else {
-        if (!(manifest.format === 'tensorgpu' && manifest.version === 1) &&
+        // Read v1 archives created before the public API was frozen.
+        const native = manifest.format === 'tensoredge' || manifest.format === 'tensorgpu';
+        if (!(native && manifest.version === 1) &&
             manifest.format !== 'raw') ioError('Unsupported manifest format or version.');
         async function part(spec: any) {
             const items = Array.isArray(spec) ? spec : [spec];

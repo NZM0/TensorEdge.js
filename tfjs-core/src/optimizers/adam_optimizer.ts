@@ -134,6 +134,23 @@ export class AdamOptimizer extends Optimizer {
     }
   }
 
+  // TensorEdge 10.7. Preserve the actual FP32 recurrence without changing
+  // the Python-compatible layout of getWeights()/setWeights().
+  async getCheckpointPowers(): Promise<number[]> {
+    return Promise.all([this.accBeta1, this.accBeta2].map(async v => (await v.data())[0]));
+  }
+
+  setCheckpointPowers(powers: number[]): void {
+    if (powers.length !== 2 ||
+        powers.some(x => !Number.isFinite(x) || x < 0 || x >= 1)) {
+      throw new Error('Invalid Adam bias correction powers.');
+    }
+    tidy(() => {
+      this.accBeta1.assign(scalar(powers[0]));
+      this.accBeta2.assign(scalar(powers[1]));
+    });
+  }
+
   override async getWeights(): Promise<NamedTensor[]> {
     // Order matters for Python compatibility.
     const variables: OptimizerVariable[] =

@@ -47,7 +47,7 @@ function matMul_<T extends Tensor>(
   let $a = convertToTensor(a, 'a', 'matMul');
   let $b = convertToTensor(b, 'b', 'matMul');
   // Only an explicitly enabled, managed right operand may keep mixed types.
-  const right = $b.dataId as {acceptsFloatInput?: () => boolean};
+  const right = $b.dataId as {acceptsFloatInput?: () => boolean, frozenMatMulKernel?: string};
   if (!($a.dtype === 'float32' && $b.dtype === 'float16' &&
         ENGINE.backendName === 'webgpu' && right.acceptsFloatInput?.())) {
     [$a, $b] = makeTypesMatch($a, $b);
@@ -56,8 +56,11 @@ function matMul_<T extends Tensor>(
   const inputs: BatchMatMulInputs = {a: $a, b: $b};
   const attrs: BatchMatMulAttrs = {transposeA, transposeB};
 
+  // TensorEdge: only a managed frozen projection opts into a tape kernel.
+  const kernel = right.frozenMatMulKernel && ENGINE.isTapeOn() ?
+      right.frozenMatMulKernel : BatchMatMul;
   return ENGINE.runKernel(
-      BatchMatMul, inputs as unknown as NamedTensorMap,
+      kernel, inputs as unknown as NamedTensorMap,
       attrs as unknown as NamedAttrMap);
 }
 

@@ -1,4 +1,4 @@
-export class TensorGPUError extends Error {
+export class TensorEdgeError extends Error {
     constructor(
         readonly code: string,
         readonly operation: string,
@@ -6,6 +6,6 @@ export class TensorGPUError extends Error {
         readonly details: Record<string, unknown> = {}
     ) {
         super('[' + code + '] ' + operation + ': ' + reason + ' ' + JSON.stringify(details));
-        this.name = 'TensorGPUError';
+        this.name = 'TensorEdgeError';
     }
 }

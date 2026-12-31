@@ -27,6 +27,9 @@ export enum PixelsOpType {
 export interface WebGPUProgram {
   /** Explicit opt-in for native f16 bindings. Arithmetic remains shader-defined. */
   nativeHalfStorage?: boolean;
+  // TensorEdge 10.1. One logical row per workgroup. This WGSL expression
+  // must depend only on uniform data. main receives a row, not a lane index.
+  workgroupRows?: string;
   // Whether to use atomic built-in functions.
   atomic?: boolean;
   // dispatch specifies geometry of thread groups - derived from dispatchLayout.
@@ -171,8 +174,17 @@ export function getMainHeaderString(...params: string[]): string {
 
 export function getStartHeaderString(
     useGlobalIndex: boolean, program: WebGPUProgram): string {
-  let snippet: string;
-  snippet = `
+  let call = useGlobalIndex ? 'main(getGlobalIndex());' : 'main();';
+  if (program.workgroupRows) {
+    // Guard whole workgroups before any barrier. Do not multiply the row
+    // by the lane count: the invocation index could overflow a signed i32.
+    call = isFlatDispatch(program) ? 'main(i32(WorkgroupId.x));' : `
+        let row = (WorkgroupId.z * NumWorkgroups.y + WorkgroupId.y) *
+            NumWorkgroups.x + WorkgroupId.x;
+        if (row >= u32(${program.workgroupRows})) { return; }
+        main(i32(row));`;
+  }
+  const snippet = `
      ${getWorkgroupSizeString(program)}
       fn _start(@builtin(local_invocation_id) LocalId : vec3<u32>,
                 @builtin(global_invocation_id) GlobalId : vec3<u32>,
@@ -184,7 +196,7 @@ export function getStartHeaderString(
         globalId = GlobalId;
         numWorkgroups = NumWorkgroups;
         workgroupId = WorkgroupId;
-        ${useGlobalIndex ? `main(getGlobalIndex());` : `main();`};
+        ${call}
       }
     `;
   return snippet;
@@ -354,6 +366,7 @@ export function makeShaderKey<R extends Rank>(
     program: WebGPUProgram, inputsData: InputInfo[],
     output: TensorInfo): string {
   let key = program.shaderKey;
+  if (program.workgroupRows) key += '_rows_' + program.workgroupRows;
   if (program.nativeHalfStorage) {
     if (program.pixelsOpType != null || program.atomic) {
       throw new Error('Native half storage requires a non-atomic compute program.');

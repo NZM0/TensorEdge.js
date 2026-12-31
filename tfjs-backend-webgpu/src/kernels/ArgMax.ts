@@ -44,7 +44,9 @@ export function argMax(
   const uniformData = [{type: 'float32', data: [Number.NEGATIVE_INFINITY]}];
   const out = backend.runWebGPUProgram(program, [$x], 'int32', uniformData);
   intermediateTensorInfos.forEach(t => backend.disposeData(t.dataId));
-  return out;
+  // TensorEdge: preserve the shader's [1] dispatch but expose a scalar
+  // when reduction removes the sole axis, matching the Core API.
+  return x.shape.length === 1 ? {...out, shape: []} : out;
 }
 
 export const argMaxConfig: KernelConfig = {

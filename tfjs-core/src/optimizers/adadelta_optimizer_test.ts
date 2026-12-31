@@ -24,9 +24,9 @@ describeWithFlags('AdadeltaOptimizer', ALL_ENVS, () => {
     const initialTensors = tf.memory().numTensors;
     const learningRate = .1;
     const rho = .95;
-    const optimizer = tf.train.adadelta(learningRate, rho);
+    const optimizer = tf.train.adadelta(learningRate, rho, 0.01);
 
-    const x = tf.tensor1d([1, 2]).variable();
+    const x = tf.tidy(() => tf.tensor1d([1, 2]).variable());
 
     const f: () => tf.Scalar = () => x.square().sum();
 
@@ -37,33 +37,17 @@ describeWithFlags('AdadeltaOptimizer', ALL_ENVS, () => {
     // Cost & 2 accumulators should be the only additional arrays.
     expect(tf.memory().numTensors).toBe(numTensors + 3);
 
-    // epsilon = 1-e8
-    // newAccumulatedGrad = rho * accumulatedGrad + (1 - rho) * grad ^ 2
-    // updates = -grad * sqrt(accumulatedUpdate + epsilon) /
-    //     sqrt(accumulatedGrad + epsilon)
-    // newAccumulatedUpdate = rho * accumulatedUpdate + (1 - rho) * updates ^ 2
-    // x += learningRate * updates
-    //
-    // de/dx = [2, 4]
-    // accumulatedGrad = [0, 0]
-    // newAccumulatedGrad = [.2, .8]
-    // updates = [-2, -4]
-    // newAccumulatedUpdate = [.2, .8]
-    // x = [0.8, 1.6]
-    expectArraysClose(await x.data(), [0.8, 1.6]);
+    // Algorithm 1, epsilon = 0.01. First gradients [2, 4] give G1 = [0.2, 0.8].
+    // Multiply each gradient by sqrt(epsilon / (G1 + epsilon)) before scaling.
+    expectArraysClose(await x.data(), [0.95635642, 1.95555556]);
 
     cost.dispose();
     numTensors = tf.memory().numTensors;
 
     cost = optimizer.minimize(f, /* returnCost */ false);
 
-    // de/dx = [1.6, 3.2]
-    // accumulatedGrad = [.2, .8]
-    // accumulatedUpdate = [.2, .8]
-    // newAccumulatedGrad = [0.318, 1.272]
-    // updates = [-1.6, -3.2]
-    // x = [0.64, 1.28]
-    expectArraysClose(await x.data(), [0.64, 1.28]);
+    // The second update uses U1 in the numerator and G2 in the denominator.
+    expectArraysClose(await x.data(), [0.91316714, 1.91104745]);
 
     // There should be no new additional Tensors.
     expect(tf.memory().numTensors).toBe(numTensors);
@@ -73,33 +57,40 @@ describeWithFlags('AdadeltaOptimizer', ALL_ENVS, () => {
     x.dispose();
     optimizer.dispose();
 
-    // The only additional tensor remaining is the argument to variable().
-    expect(tf.memory().numTensors).toBe(initialTensors + 1);
+    expect(tf.memory().numTensors).toBe(initialTensors);
   });
 
   it('Save, load weights and continue training', async () => {
     const learningRate = .1;
     const rho = .95;
-    const optimizer1 = tf.train.adadelta(learningRate, rho);
+    const optimizer1 = tf.train.adadelta(learningRate, rho, 0.01);
 
-    const x = tf.tensor1d([1, 2]).variable();
+    const x = tf.tidy(() => tf.tensor1d([1, 2]).variable());
     const f: () => tf.Scalar = () => x.square().sum();
 
     let cost = optimizer1.minimize(f, /* returnCost */ true);
     expectArraysClose(await cost.data(), 5);
-    expectArraysClose(await x.data(), [0.8, 1.6]);
+    expectArraysClose(await x.data(), [0.95635642, 1.95555556]);
 
+    cost.dispose();
     const weights = await optimizer1.getWeights();
     expect(weights.length).toEqual(3);
     expect(weights[0].name).toEqual('iter');
+    expectArraysClose(await weights[1].tensor.data(), [0.2, 0.8]);
+    expectArraysClose(await weights[2].tensor.data(), [0.00952381, 0.00987654]);
 
-    const optimizer2 = tf.train.adadelta(learningRate, rho);
+    const optimizer2 = tf.train.adadelta(learningRate, rho, 0.01);
     await optimizer2.setWeights(weights);
 
     cost = optimizer2.minimize(f, /* returnCost */ true);
-    expectArraysClose(await cost.data(), 3.2);
-    expectArraysClose(await x.data(), [0.64, 1.28]);
+    expectArraysClose(await cost.data(), 4.73881514);
+    expectArraysClose(await x.data(), [0.91316714, 1.91104745]);
     expect(optimizer2.iterations).toEqual(2);
+    cost.dispose();
+    weights[0].tensor.dispose();
+    optimizer1.dispose();
+    optimizer2.dispose();
+    x.dispose();
   });
 
   it('serialization round-trip', () => {

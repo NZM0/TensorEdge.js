@@ -15,7 +15,7 @@
  * =============================================================================
  */
 
-import {TensorGPUError} from './storage_error';
+import {TensorEdgeError} from './storage_error';
 
 type BufferKind = 'uniform'|'upload'|'readback'|'storage'|'other';
 
@@ -149,7 +149,7 @@ export class BufferManager {
   private numFreeBuffers = 0;
   private readonly groups = new Map<string, BufferGroup>();
 
-  // TensorGPU.js diagnostics: cumulative counters for this pool only.
+  // TensorEdge.js diagnostics: cumulative counters for this pool only.
   public bufferAcquisitions = 0;
   public bufferReuses = 0;
   public peakAllocatedBytes = 0;
@@ -268,7 +268,7 @@ export class BufferManager {
         Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize) :
         limits.maxBufferSize;
     if (size > limit) {
-      throw new TensorGPUError('TG_BUFFER_LIMIT_EXCEEDED', 'acquireBuffer',
+      throw new TensorEdgeError('TE_BUFFER_LIMIT_EXCEEDED', 'acquireBuffer',
           'Reduce the allocation or use row chunks.', {size, limit, usage});
     }
     let buffer;

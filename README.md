@@ -1,63 +1,70 @@
 # TensorEdge.js
 
-TensorEdge.js is an experimental fork of [TensorFlow.js](https://github.com/tensorflow/tfjs) for running neural networks on memory-constrained devices with WebGPU. It keeps the familiar TensorFlow.js tensor API and adds control over how model weights are stored, loaded and used in computation.
+Run inference and fine-tune models on a device with JavaScript and WebGPU.
+TensorEdge.js is an independent fork of TensorFlow.js with quantized weights,
+attention, low-rank adapters, memory controls and training checkpoints.
 
-The long-term goal is local inference and training on phones. The current focus is transformer inference in the browser.
-
-**Development happens on [`develop`](https://github.com/NZM0/TensorEdge.js/tree/develop).** This is a source preview. The published TensorFlow.js packages do not include these extensions.
-
-## What changes for model authors?
-
-| Need | TensorEdge.js support |
-| --- | --- |
-| Reduce weight memory | Store weights in FP16 or quantize them to INT8 or INT4. Specify the encoding when loading packed data. |
-| Keep sensitive calculations in FP32 | Use the WebGPU precision policy for supported kernels. For example, cast large activations to FP32 before squaring them in RMSNorm. |
-| Work with large files | Read weights in chunks, prepare selected rows and share a cache budget across weights. |
-| Save weights | Use a data sink to write supported combinations of format and dtype. |
-
-A tensor's logical dtype and a weight's storage format are separate choices. A packed INT4 weight can participate in a floating-point calculation without introducing an INT4 activation dtype.
-
-## Try the precision policy
-
-Check out the development branch.
+## Browser with a bundler
 
 ```sh
-git clone --branch develop https://github.com/NZM0/TensorEdge.js.git
-cd TensorEdge.js
+npm install tensoredge@1.0.0
 ```
-
-For a browser build, resolve both imports below to the local packages in this checkout. The backend and application must use the same instance of TensorFlow.js Core. See the [upstream build notes](DEVELOPMENT.md) for the repository layout and build tools.
 
 ```js
-import * as tf from '@tensorflow/tfjs-core';
-import {webgpu} from '@tensorflow/tfjs-backend-webgpu';
+import * as tf from "tensoredge";
 
-if (!await tf.setBackend('webgpu')) {
-    throw new Error('WebGPU initialization failed');
+async function example() {
+    if (!await tf.setBackend("webgpu")) throw Error("WebGPU unavailable");
+    await tf.ready();
+    const y = tf.tidy(() => tf.webgpu.gelu(tf.tensor1d([-1, 0, 1])));
+    try {
+        console.log(await y.data());
+    } finally {
+        y.dispose();
+    }
 }
-await tf.ready();
 
-webgpu.setPrecision({auto: true});
-console.log(webgpu.getPrecision());
+example().catch(console.error);
 ```
 
-The policy applies to subsequent supported operations. Existing tensors keep their dtype. Ordinary tensor operations return tensors synchronously. Await file-backed weight preparation and CPU reads such as `tensor.data()` when their results are needed.
+## Classic browser script
 
-## Explore the implementation
+```html
+<script src="https://cdn.jsdelivr.net/npm/tensoredge@1.0.0/tensoredge.min.js"></script>
+```
 
-- [WebGPU exports](tfjs-backend-webgpu/src/webgpu.ts) and [precision settings](tfjs-backend-webgpu/src/precision.ts)
-- [Storage](tfjs-backend-webgpu/src/storage.ts) and [quantization](tfjs-backend-webgpu/src/quantization.ts)
-- [Weight loading](tfjs-backend-webgpu/src/weights.ts), [caching](tfjs-backend-webgpu/src/weight_cache.ts) and [saving](tfjs-backend-webgpu/src/weight_save.ts)
-- [TensorFlow.js API reference](https://js.tensorflow.org/api/latest/) for the shared API
+Use the same example without the import. The classic script provides global
+`tf`. To work offline, serve the script from your own app. Use HTTPS or
+localhost and a WebGPU-capable browser. Do not load another TensorFlow.js
+runtime alongside this package. No model weights are included.
 
-## Validation and limits
+## Training
 
-Development tests on a Mac browser have run SmolLM2 135M Instruct and Gemma 4 inference. In one Gemma 4 check using a packed INT8 output head, the reference implementation, full-input run and split-input run predicted the same next token for a fixed 16-token input. This checks one prediction. Longer sequences, other devices and training workloads require separate validation.
+Keep asynchronous data loading outside the synchronous gradient callback.
+Train FP32 variables or LoRA matrices on a frozen quantized base. Checkpoint
+restoration requires matching keys, shapes and variable order. Use the
+restored optimizer. Complex autodiff is unsupported. GPU pool limits do
+not cap the memory of an entire browser tab.
 
-The model weights and local test applications are outside this repository. WebGPU extensions have limited operator coverage. Check device capabilities and measure memory use on the target device before deployment. End-to-end training on iPhone remains a development goal.
+This distribution targets browsers. It includes the TensorFlow.js 4.22.0
+JavaScript packages with customized Core and WebGPU code. Full compatibility
+with every upstream operation or device is not guaranteed. The upstream
+version reported by tf.version.tfjs is distinct from the TensorEdge.js version.
 
-## Credits and license
+[Source](https://github.com/NZM0/TensorEdge.js) · Apache-2.0 · See NOTICE and THIRD_PARTY.txt.
 
-TensorEdge.js is an independent fork maintained by [NZM0](https://github.com/NZM0). It builds on the work of the TensorFlow.js authors and contributors. The original project is available at [tensorflow/tfjs](https://github.com/tensorflow/tfjs).
+## Build from source
 
-[Apache License 2.0](LICENSE)
+Use Node.js 22.12 or newer and npm. Run these commands in this checkout.
+
+```sh
+cd tensorgpu
+npm ci --ignore-scripts --include=optional
+npm ci --prefix editor --ignore-scripts
+npm run release:prepare
+python3 distribution/preview.py --serve
+```
+
+Open http://127.0.0.1:8182/ for the reference and the curve-fitting demo.
+The build stages local files only. Do not publish the root or the development package.
+See [changes](CHANGELOG-TensorEdge.md) and the [upstream project](https://github.com/tensorflow/tfjs).

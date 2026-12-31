@@ -134,12 +134,44 @@ export class AdamaxOptimizer extends Optimizer {
     }
   }
 
+  // TensorEdge 10.7. Include both running scalars for exact continuation.
   override async getWeights(): Promise<NamedTensor[]> {
-    throw new Error('getWeights() is not implemented for Adamax yet.');
+    return [
+      await this.saveIterations(),
+      {name: 'accBeta1', tensor: this.accBeta1},
+      {name: 'iteration', tensor: this.iteration},
+      ...[...this.accumulatedFirstMoment, ...this.accumulatedWeightedInfNorm]
+          .map(v => ({name: v.originalName, tensor: v.variable}))
+    ];
   }
 
-  override async setWeights(weightValues: NamedTensor[]): Promise<void> {
-    throw new Error('setWeights() is not implemented for Adamax yet.');
+  override async setWeights(values: NamedTensor[]): Promise<void> {
+    const count = (values.length - 3) / 2;
+    if (!Number.isInteger(count) || count < 0 || values[0].name !== 'iter' ||
+        values[0].tensor.dtype !== 'int32' || values[0].tensor.rank !== 0 ||
+        values[1].name !== 'accBeta1' || values[2].name !== 'iteration' ||
+        values[1].tensor.rank !== 0 || values[2].tensor.rank !== 0 ||
+        values.slice(1).some(v => v.tensor.dtype !== 'float32' || v.tensor.isDisposed)) {
+      throw Error('Invalid Adamax state');
+    }
+    const step = (await values[0].tensor.data())[0];
+    if (step < 0 || (step === 0 && count !== 0)) throw Error('Invalid Adamax step');
+    const next: OptimizerVariable[] = [];
+    try {
+      for (const v of values.slice(3)) {
+        next.push({originalName: v.name, variable: v.tensor.variable(false)});
+      }
+      this.accBeta1.assign(values[1].tensor);
+      this.iteration.assign(values[2].tensor);
+    } catch (e) {
+      dispose(next.map(v => v.variable));
+      throw e;
+    }
+    dispose(this.accumulatedFirstMoment.map(v => v.variable));
+    dispose(this.accumulatedWeightedInfNorm.map(v => v.variable));
+    this.accumulatedFirstMoment = next.slice(0, count);
+    this.accumulatedWeightedInfNorm = next.slice(count);
+    this.iterations_ = step;
   }
 
   getConfig(): ConfigDict {

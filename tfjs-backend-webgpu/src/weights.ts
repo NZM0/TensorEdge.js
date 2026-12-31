@@ -3,10 +3,21 @@ import type {WebGPUBackend} from './backend_webgpu';
 import {getPrecision} from './precision';
 import {decodeHalf} from './half_program';
 import {RowStorage, weight} from './storage';
-import {TensorGPUError} from './storage_error';
+import {TensorEdgeError} from './storage_error';
 import {cachePools} from './weight_cache';
 import {Archive, entries, Entry, OpenOptions} from './weight_formats';
 import {DataSource, Input, ioError} from './weight_io';
+
+/** Metadata for one named weight. Quantization fields are absent for floating weights. */
+export interface WeightInfo {
+    name: string;
+    shape: number[];
+    dtype: 'float32'|'float16';
+    format: string;
+    byteLength: number;
+    groupSize?: number;
+    scaleDtype?: 'float32'|'float16'|'bfloat16';
+}
 
 /** Logical dtype, placement, chunking and cache options for one weight. */
 export interface LoadOptions {
@@ -26,7 +37,7 @@ type Row = {packed: Uint8Array, scales?: Uint8Array};
 const aligned = (n: number) => Math.ceil(n / 4) * 4;
 
 function config(message: string, details = {}): never {
-    throw new TensorGPUError('TG_STORAGE_CONFIG', 'Weight', message, details);
+    throw new TensorEdgeError('TE_STORAGE_CONFIG', 'Weight', message, details);
 }
 
 function normalize(gpu: WebGPUBackend, entry: Entry, opt: LoadOptions, resident: boolean) {
@@ -47,7 +58,7 @@ function normalize(gpu: WebGPUBackend, entry: Entry, opt: LoadOptions, resident:
         config('Invalid storage options.', {name: entry.name});
     }
     if (dtype !== 'float32' && (dtype !== 'float16' || !gpu.device.features.has('shader-f16'))) {
-        throw new TensorGPUError('TG_DTYPE_UNSUPPORTED', 'Weight', 'Check shader-f16 or select float32.', {dtype});
+        throw new TensorEdgeError('TE_DTYPE_UNSUPPORTED', 'Weight', 'Check shader-f16 or select float32.', {dtype});
     }
     return {dtype, residency, transferBytes, maxBufferBytes, layout, chunkRows, cpuBytes, gpuBytes};
 }
@@ -92,7 +103,7 @@ class SharedWeight {
 
     check(generation = this.generation) {
         if (this.closed || generation !== this.generation || getBackend() !== 'webgpu' || backend() !== this.gpu) {
-            throw new TensorGPUError('TG_WEIGHT_INACTIVE', 'Weight',
+            throw new TensorEdgeError('TE_WEIGHT_INACTIVE', 'Weight',
                 'Weight closed, evicted during use, or backend changed.', {name: this.entry.name});
         }
     }
@@ -166,7 +177,7 @@ class SharedWeight {
         const capacity = width ? Math.floor(limit / Math.max(stride, quant?.scaleRowBytes ?? 0)) : rows;
         const step = opt.layout === 'contiguous' ? rows : Math.min(rows, opt.chunkRows ?? capacity);
         if (rows && width && (step < 1 || step > capacity)) {
-            throw new TensorGPUError('TG_BUFFER_LIMIT_EXCEEDED', 'load', 'Reduce chunkRows or increase maxBufferBytes.',
+            throw new TensorEdgeError('TE_BUFFER_LIMIT_EXCEEDED', 'load', 'Reduce chunkRows or increase maxBufferBytes.',
                 {name: entry.name, capacity, limit});
         }
         const store = new RowStorage(gpu, opt.dtype, step < rows || opt.layout === 'chunked' ?
@@ -236,7 +247,7 @@ class SharedWeight {
             const capacity = Math.floor(Math.min(opt.maxBufferBytes, limit) / stride);
             const step = Math.min(rows, opt.layout === 'contiguous' ? rows : opt.chunkRows ?? capacity);
             if (!step || step > capacity || aligned(input.shape[0] * rows * size) > limit) {
-                throw new TensorGPUError('TG_BUFFER_LIMIT_EXCEEDED', 'Weight.matMul',
+                throw new TensorEdgeError('TE_BUFFER_LIMIT_EXCEEDED', 'Weight.matMul',
                     'Reduce the batch or chunkRows.', {limit, capacity, step});
             }
             const result = gpu.makeTensorInfo([input.shape[0], rows], opt.dtype);
@@ -306,7 +317,7 @@ class SharedWeight {
                 this.check(generation);
                 return this.interval(first, count);
             });
-            lanes[lane] = group.then(() => undefined, () => undefined);
+            lanes[lane] = group.then((): void => undefined, (): void => undefined);
             for (let i = a; i < b; i++) {
                 const id = missing[i];
                 const index = i - a;
@@ -506,7 +517,7 @@ export class WeightModel {
         return entry;
     }
     /** Reads metadata without loading the matrix payload. */
-    info(name: string) {
+    info(name: string): WeightInfo {
         const e = this.get(name);
         return {name, shape: e.shape.slice(), dtype: e.dtype, format: e.format,
             byteLength: e.packed.byteLength + (e.scales?.byteLength ?? 0),
@@ -573,7 +584,7 @@ export async function openWeights(input: Input|Archive, options: OpenOptions = {
     try {
         return new WeightModel(await entries(input, options));
     } catch (error) {
-        if (error instanceof TensorGPUError) throw error;
+        if (error instanceof TensorEdgeError) throw error;
         ioError(String(error));
     }
 }

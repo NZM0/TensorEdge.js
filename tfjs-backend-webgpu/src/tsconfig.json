@@ -1,0 +1,22 @@
+{
+    "extends": "../../tsconfig_base.json",
+    "compilerOptions": {
+        "module": "ESNext",
+        "moduleResolution": "bundler",
+        "rootDir": "../..",
+        "noEmit": true,
+        "incremental": false,
+        "types": ["node", "jasmine", "@webgpu/types"],
+        "typeRoots": ["../../tensorgpu/node_modules/@types", "../../tensorgpu/node_modules", "../../tensorgpu/editor/node_modules/@types"],
+        "paths": {
+            "@tensorflow/tfjs-core": ["../../tfjs-core/src/index.ts"],
+            "@tensorflow/tfjs-core/dist/*": ["../../tfjs-core/src/*"],
+            "@tensorflow/*": ["../../tensorgpu/node_modules/@tensorflow/*"],
+            "long": ["../../tensorgpu/node_modules/@types/long/index.d.ts"],
+            "seedrandom": ["../../tensorgpu/node_modules/@types/seedrandom/index.d.ts"],
+            "node-fetch": ["../../tensorgpu/node_modules/@types/node-fetch/index.d.ts"]
+        }
+    },
+    "include": ["**/*.ts"],
+    "exclude": []
+}

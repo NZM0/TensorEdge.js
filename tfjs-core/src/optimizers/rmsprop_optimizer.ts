@@ -110,9 +110,9 @@ export class RMSPropOptimizer extends Optimizer {
 
           const gradContribution =
               div(mul(gradient, this.learningRate),
-                  sqrt(
-                      sub(newAccumulatedMeanSquare,
-                          add(square(newAccumulatedMeanGrad), this.epsilon))));
+                  // TensorEdge 10.7. epsilon stabilizes the centered variance.
+                  sqrt(add(sub(newAccumulatedMeanSquare,
+                               square(newAccumulatedMeanGrad)), this.epsilon)));
           const newAccumulatedMoments =
               add(mul(accumulatedMoments, this.momentum), gradContribution);
 

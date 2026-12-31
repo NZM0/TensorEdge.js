@@ -86,9 +86,10 @@ export class AdadeltaOptimizer extends Optimizer {
             add(mul(accumulatedGrad, this.rho),
                 mul(square(gradient), 1 - this.rho));
 
+        // ADADELTA Algorithm 1 uses RMS[update] at t-1 and RMS[gradient] at t.
         const updates =
             mul(div(sqrt(add(accumulatedUpdate, this.epsilon)),
-                    sqrt(add(accumulatedGrad, this.epsilon))),
+                    sqrt(add(newAccumulatedGrad, this.epsilon))),
                 gradient);
 
         const newAccumulatedUpdate =

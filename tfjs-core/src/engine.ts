@@ -899,11 +899,16 @@ export class Engine implements TensorTracker, DataMover {
     return t;
   }
 
+  // TensorEdge 10.0: also used by Variable.assign before changing ownership.
+  validateVariableStorage(value: Tensor): void {
+    (value.dataId as ManagedDataId).validateStorage?.(
+        'Variable', 'initialValue', this.backendName, false);
+  }
+
   makeVariable(
       initialValue: Tensor, trainable = true, name?: string,
       dtype?: DataType): Variable {
-    (initialValue.dataId as ManagedDataId).validateStorage?.(
-        'Variable', 'initialValue', this.backendName, false);
+    this.validateVariableStorage(initialValue);
     if (initialValue.dtype === 'float16' || dtype === 'float16') {
       throw new Error('float16 variables are not supported yet.');
     }

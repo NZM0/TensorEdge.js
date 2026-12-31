@@ -1,4 +1,4 @@
-import {TensorGPUError} from './storage_error';
+import {TensorEdgeError} from './storage_error';
 
 export type QuantFormat = 'int4-signed'|'int4-offset'|'int8-signed';
 export interface QuantizationOptions {
@@ -19,7 +19,7 @@ export interface QuantSpec extends Required<QuantizationOptions> {
 }
 
 export function invalid(reason: string, details = {}): never {
-    throw new TensorGPUError('TG_QUANTIZATION_CONFIG', 'quantize', reason, details);
+    throw new TensorEdgeError('TE_QUANTIZATION_CONFIG', 'quantize', reason, details);
 }
 
 export function quantSpec(format: string, width: number, opt: QuantizationOptions = {},

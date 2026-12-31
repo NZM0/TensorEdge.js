@@ -1,7 +1,7 @@
 import {TensorInfo, util} from '@tensorflow/tfjs-core';
 import {decoder} from './quantization';
 import type {RowStorage} from './storage';
-import {TensorGPUError} from './storage_error';
+import {TensorEdgeError} from './storage_error';
 
 // Read one scale per group and unpack one word at a time. Preserve the
 // scalar reduction order to isolate memory access from numerical changes.
@@ -93,24 +93,24 @@ export function storageProgram(
     mode: 'off'|'round'|'fp32' = 'off', packed = false,
     vectorWidth: 1|4|'auto' = 1,
     threadsPerOutput: 1|2|4|8|16|32|64|'auto' = 1,
-    groupScale: boolean|'auto' = false
+    groupScale: boolean|'auto' = false, inputGrad = false
 ) {
     const wide = mode !== 'off';
     const dtype = wide ? 'float32' : store.dtype;
-    const operation = gather ? 'GatherV2' : 'BatchMatMul';
+    const operation = inputGrad ? 'FrozenInputGrad' : gather ? 'GatherV2' : 'BatchMatMul';
     const [rows, width] = weight.shape;
     if (weight.shape.length !== 2 || (gather ? input.dtype !== 'int32' :
-        input.shape.length !== 2 || input.shape[1] !== width || input.dtype !== dtype)) {
+        input.shape.length !== 2 || input.shape[1] !== (inputGrad ? rows : width) || input.dtype !== dtype)) {
         store.fail(operation, 'Expected a matrix weight and compatible input.', {
             weightShape: weight.shape, inputShape: input.shape, inputDtype: input.dtype
         });
     }
-    const shape = gather ? [...input.shape, width] : [input.shape[0], rows];
+    const shape = gather ? [...input.shape, width] : [input.shape[0], inputGrad ? width : rows];
     const count = util.sizeFromShape(shape);
     const outputBytes = Math.ceil(count * util.bytesPerElement(dtype) / 4) * 4;
     const limit = Math.min(limits.maxStorageBufferBindingSize, limits.maxBufferSize);
     if (outputBytes > limit || count > 0xffffffff) {
-        throw new TensorGPUError('TG_BUFFER_LIMIT_EXCEEDED', operation,
+        throw new TensorEdgeError('TE_BUFFER_LIMIT_EXCEEDED', operation,
             'Output needs a single buffer. Reduce batch size.', {shape, outputBytes, limit});
     }
     const type = store.dtype === 'float16' ? 'f16' : 'f32';
@@ -121,10 +121,13 @@ export function storageProgram(
         acc + '(input[row * width + k])';
     const result = mode === 'round' ? 'halfRound(sum)' : output + '(sum)';
     const q = store.quant;
-    const fast = packed && !gather && type === 'f32' && q?.groupSize === 32 &&
+    if (inputGrad && (!q || gather || type !== 'f32' || !rows || !width)) {
+        store.fail(operation, 'Expected nonempty quantized FP32 projection.');
+    }
+    const fast = !inputGrad && packed && !gather && type === 'f32' && q?.groupSize === 32 &&
         width % 32 === 0 && (q.format === 'int4-signed' || q.format === 'int8-signed' ||
             q.format === 'int4-offset');
-    const projection = !!q && !gather;
+    const projection = !!q && !gather && !inputGrad;
     // At least eight complete groups per dot keeps all eight lanes productive.
     // Round the dispatch up in two dimensions before checking the device limit.
     const groups = Math.ceil(count / 8);
@@ -146,7 +149,7 @@ export function storageProgram(
     let base = 0;
     const passes = store.chunks.map(({buffer, scales, elements}) => {
         const localRows = elements / width;
-        const work = gather ? count : input.shape[0] * localRows;
+        const work = gather || inputGrad ? count : input.shape[0] * localRows;
         if (work > 0xffffffff) {
             store.fail(operation, 'Parallel dispatch exceeds 32-bit indexing.', {work});
         }
@@ -159,7 +162,17 @@ export function storageProgram(
         base += localRows;
         return {buffer, scales, dims, work, x, y};
     });
-    const body = tuned ? tunedLoop(q!.format === 'int8-signed' ? 8 : 4,
+    // dX = dY W. Each invocation owns one output element. Passes are
+    // ordered by row chunk, so no atomics or dense W temporary are needed.
+    const body = inputGrad ? `
+        let batchRow = i / width;
+        let col = i % width;
+        var total = 0.0;
+        if (base != 0u) { total = output[i]; }
+        for (var k = 0u; k < localRows; k++) {
+            total += input[batchRow * rows + base + k] * decode(k, col, width, dims[1].z);
+        }
+        output[i] = total;` : tuned ? tunedLoop(q!.format === 'int8-signed' ? 8 : 4,
         q!.format === 'int4-offset', vector, threads, grouped) : gather ? `
         let row = u32(input[i / width]);
         if (row >= base && row - base < localRows) {

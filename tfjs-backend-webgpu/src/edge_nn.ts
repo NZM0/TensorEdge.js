@@ -38,13 +38,12 @@ function validate(x: Tensor, options: FusedOptions) {
  */
 export function gelu(x: Tensor, options: FusedOptions = {}): Tensor {
     const backward = validate(x, options);
-    if (Math.ceil(x.size / 128) > 65535) throw Error('GELU exceeds one-dimensional dispatch.');
     return engine().runKernel<Tensor>(GELU, {x}, {backward});
 }
 
 /**
  * Normalize each last-axis row using FP32 statistics, optionally multiplying
- * by a trainable vector. Up to 65535 rows. Caller owns the returned tensor.
+ * by a trainable vector. Caller owns the returned tensor.
  * @example tf.webgpu.rmsNorm(x, {weight, epsilon: 1e-6})
  */
 export function rmsNorm(x: Tensor, options: RmsNormOptions = {}): Tensor {
@@ -52,8 +51,8 @@ export function rmsNorm(x: Tensor, options: RmsNormOptions = {}): Tensor {
     const {weight, epsilon = 1e-6} = options;
     const width = x.shape[x.rank - 1];
     if (typeof epsilon !== 'number' || !Number.isFinite(Math.fround(epsilon)) ||
-        Math.fround(epsilon) < 1.1754943508222875e-38 || x.size / width > 65535) {
-        throw Error('Expected positive normal FP32 epsilon and at most 65535 rows.');
+        Math.fround(epsilon) < 1.1754943508222875e-38) {
+        throw Error('Expected positive normal FP32 epsilon.');
     }
     if (weight !== undefined && (!weight || weight.dtype !== 'float32' ||
         weight.rank !== 1 || weight.size !== width)) throw Error('Expected FP32 weight [width].');
@@ -113,12 +112,13 @@ function rmsProgram(gpu: WebGPUBackend, x: TensorInfo, epsilon: number,
         dispatchLayout: {x: x.shape.map((_, i) => i)},
         dispatch: [util.sizeFromShape(x.shape) / width, 1, 1],
         workgroupSize: [lanes, 1, 1],
+        workgroupRows: `uniforms.size / ${width}`,
         variableNames: names,
         getUserCode: () => `
             var<workgroup> sums: array<${pair}, ${lanes}>;
-            fn main(index: i32) {
+            fn main(row: i32) {
                 let lane = i32(localId.x);
-                let base = (index / ${lanes}) * ${width};
+                let base = row * ${width};
                 var total = ${pair}(0.0);
                 for (var j = lane; j < ${width}; j += ${lanes}) {
                     let v = A[base + j];

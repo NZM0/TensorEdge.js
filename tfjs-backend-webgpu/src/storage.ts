@@ -2,11 +2,27 @@ import {backend, engine, getBackend, Tensor, util} from '@tensorflow/tfjs-core';
 import type {WebGPUBackend} from './backend_webgpu';
 import {decodeHalf} from './half_program';
 import {invalid, packedBytes, PackedWeight, QuantFormat, QuantizationOptions, QuantSpec, quantSpec} from './quantization';
-import {TensorGPUError} from './storage_error';
+import {TensorEdgeError} from './storage_error';
 
 import {cachePools} from './weight_cache';
 
-export {TensorGPUError};
+export {TensorEdgeError};
+
+export interface ManagedStorageInfo {
+    shape: number[];
+    dtype: 'float32'|'float16';
+    layout: 'chunked'|'contiguous';
+    format: QuantFormat|'float32'|'float16';
+    groupSize?: number;
+    scaleDtype?: QuantSpec['scaleDtype'];
+    scaleBytes?: number;
+    packedBytes?: number;
+    residency: 'resident';
+    transferBytes: number;
+    chunkCount: number;
+    chunkRows: number[];
+    allocatedBytes: number;
+}
 
 /** WebGPU limits in bytes. The CPU and GPU cache budgets are shared across weights. */
 export interface MemoryPolicy {
@@ -49,7 +65,7 @@ interface Chunk {
 
 function active(): WebGPUBackend {
     if (getBackend() !== 'webgpu') {
-        throw new TensorGPUError('TG_BACKEND_REQUIRED', 'storage', 'Select webgpu first.');
+        throw new TensorEdgeError('TE_BACKEND_REQUIRED', 'storage', 'Select webgpu first.');
     }
     return backend() as WebGPUBackend;
 }
@@ -57,13 +73,13 @@ function active(): WebGPUBackend {
 function options(value: object, names: string[]) {
     if (!value || typeof value !== 'object' || Array.isArray(value) ||
         Object.keys(value).some(key => !names.includes(key))) {
-        throw new TensorGPUError('TG_STORAGE_CONFIG', 'options', 'Expected keys: ' + names.join(', '));
+        throw new TensorEdgeError('TE_STORAGE_CONFIG', 'options', 'Expected keys: ' + names.join(', '));
     }
 }
 
 function bytes(name: string, value: number, zero = false) {
     if (!Number.isSafeInteger(value) || value < (zero ? 0 : 4) || value % 4) {
-        throw new TensorGPUError('TG_STORAGE_CONFIG', name,
+        throw new TensorEdgeError('TE_STORAGE_CONFIG', name,
             'Expected a multiple of 4 bytes.', {value, minimum: zero ? 0 : 4});
     }
     return value;
@@ -100,7 +116,7 @@ export function setMemoryPolicy(policy: Partial<MemoryPolicy> = {}) {
     bytes('trimAboveBytes', next.trimAboveBytes, true);
     bytes('trimReserveBytes', next.trimReserveBytes, true);
     if (next.poolEviction !== 'bucket' && next.poolEviction !== 'lru') {
-        throw new TensorGPUError('TG_STORAGE_CONFIG', 'poolEviction', 'Expected bucket or lru.');
+        throw new TensorEdgeError('TE_STORAGE_CONFIG', 'poolEviction', 'Expected bucket or lru.');
     }
     const pool = active().bufferManager;
     if (next.maxCPUCacheBytes !== pool.maxCPUCacheBytes) cachePools(pool).cpu.setLimit(next.maxCPUCacheBytes);
@@ -177,7 +193,7 @@ export class RowStorage {
         readonly quant?: QuantSpec
     ) {}
 
-    info(shape: number[]) {
+    info(shape: number[]): ManagedStorageInfo {
         const width = shape[shape.length - 1];
         return {
             shape: shape.slice(), dtype: this.dtype, layout: this.layout,
@@ -195,7 +211,7 @@ export class RowStorage {
     }
 
     fail(operation: string, reason: string, details = {}): never {
-        throw new TensorGPUError('TG_STORAGE_OP_UNSUPPORTED', operation, reason,
+        throw new TensorEdgeError('TE_STORAGE_OP_UNSUPPORTED', operation, reason,
             {...this.info(this.shape), ...details});
     }
 
@@ -204,19 +220,19 @@ export class RowStorage {
         try {
             requested = util.inferFromImplicitShape(shape, util.sizeFromShape(input));
         } catch (error) {
-            throw new TensorGPUError('TG_STORAGE_RESHAPE_UNSUPPORTED', 'reshape',
+            throw new TensorEdgeError('TE_STORAGE_RESHAPE_UNSUPPORTED', 'reshape',
                 String(error), {...this.info(input), requested: shape});
         }
         const width = requested[requested.length - 1];
         if (this.quant && (requested.length !== 2 || width !== this.shape[1])) {
-            throw new TensorGPUError('TG_STORAGE_RESHAPE_UNSUPPORTED', 'reshape',
+            throw new TensorEdgeError('TE_STORAGE_RESHAPE_UNSUPPORTED', 'reshape',
                 'Quantized rows must keep their scale groups. Dequantize before reshaping.',
                 {...this.info(input), requested});
         }
         if (!requested.length || requested.some(n => !Number.isSafeInteger(n) || n < 0) ||
             util.sizeFromShape(requested) !== util.sizeFromShape(input) ||
             this.chunks.some(chunk => chunk.elements % width !== 0)) {
-            throw new TensorGPUError('TG_STORAGE_RESHAPE_UNSUPPORTED', 'reshape',
+            throw new TensorEdgeError('TE_STORAGE_RESHAPE_UNSUPPORTED', 'reshape',
                 'Keep the same element count and align rows to every chunk boundary.',
                 {...this.info(input), requested});
         }
@@ -301,11 +317,11 @@ export class RowStorage {
 export function storageInfo(t: Tensor) {
     const gpu = active();
     if (t.isDisposed || !gpu.tensorMap.has(t.dataId)) {
-        throw new TensorGPUError('TG_STORAGE_INVALID', 'storageInfo', 'Expected a live WebGPU tensor.');
+        throw new TensorEdgeError('TE_STORAGE_INVALID', 'storageInfo', 'Expected a live WebGPU tensor.');
     }
     const data = gpu.tensorMap.get(t.dataId);
     return data.storage?.info(t.shape) ?? {
-        shape: t.shape.slice(), dtype: t.dtype, format: t.dtype, layout: 'standard',
+        shape: t.shape.slice(), dtype: t.dtype, format: t.dtype, layout: 'standard' as const,
         allocatedBytes: data.resource instanceof GPUBuffer ? data.resource.size : 0
     };
 }
@@ -323,7 +339,7 @@ export function readWeightChunks(
     storageInfo(t);
     const store = active().tensorMap.get(t.dataId).storage;
     if (!store) {
-        throw new TensorGPUError('TG_STORAGE_INVALID', 'readWeightChunks', 'Expected a managed weight.');
+        throw new TensorEdgeError('TE_STORAGE_INVALID', 'readWeightChunks', 'Expected a managed weight.');
     }
     return store.visit(write, part);
 }
@@ -364,16 +380,16 @@ function createWeight(values: Float32Array|number[]|PackedWeight|Tensor,
     if (!['auto', 'chunked', 'contiguous'].includes(layout) || residency !== 'resident' ||
         (chunkRows !== undefined && (!Number.isSafeInteger(chunkRows) || chunkRows < 1 ||
                                     layout === 'contiguous'))) {
-        throw new TensorGPUError('TG_STORAGE_CONFIG', 'weight', 'Invalid layout, residency or chunkRows.');
+        throw new TensorEdgeError('TE_STORAGE_CONFIG', 'weight', 'Invalid layout, residency or chunkRows.');
     }
     if (dtype !== 'float32' && dtype !== 'float16' ||
         dtype === 'float16' && !gpu.device.features.has('shader-f16')) {
-        throw new TensorGPUError('TG_DTYPE_UNSUPPORTED', 'weight', 'Check dtype and shader-f16.', {dtype});
+        throw new TensorEdgeError('TE_DTYPE_UNSUPPORTED', 'weight', 'Check dtype and shader-f16.', {dtype});
     }
     if (!Array.isArray(shape) || shape.length !== 2 ||
         shape.some(n => !Number.isSafeInteger(n) || n < 0 || n > 0xffffffff) ||
         !Number.isSafeInteger(shape[0] * shape[1])) {
-        throw new TensorGPUError('TG_STORAGE_CONFIG', 'weight', 'Expected flat data matching [rows, width].', {shape});
+        throw new TensorEdgeError('TE_STORAGE_CONFIG', 'weight', 'Expected flat data matching [rows, width].', {shape});
     }
     const defaults = getMemoryPolicy();
     const limits = gpu.device.limits;
@@ -397,7 +413,7 @@ function createWeight(values: Float32Array|number[]|PackedWeight|Tensor,
     const capacity = width ? Math.floor(limit / (width * size)) : rows;
     const step = layout === 'contiguous' ? rows : Math.min(rows, chunkRows ?? capacity);
     if (values.length && (step < 1 || step > capacity)) {
-        throw new TensorGPUError('TG_BUFFER_LIMIT_EXCEEDED', 'weight',
+        throw new TensorEdgeError('TE_BUFFER_LIMIT_EXCEEDED', 'weight',
             'Use chunked layout, reduce chunkRows or raise maxBufferBytes.',
             {shape, dtype, limit, rowBytes: width * size, capacity});
     }
@@ -501,7 +517,7 @@ function createQuantized(
     ) : rows;
     const step = storage.layout === 'contiguous' ? rows : Math.min(rows, storage.chunkRows ?? capacity);
     if (width && rows && (!step || step > capacity)) {
-        throw new TensorGPUError('TG_BUFFER_LIMIT_EXCEEDED', 'quantize',
+        throw new TensorEdgeError('TE_BUFFER_LIMIT_EXCEEDED', 'quantize',
             'Reduce chunkRows or raise maxBufferBytes.', {shape, limit, capacity});
     }
     if (original && original.chunks.length > 1 && storage.layout === 'contiguous') {
@@ -581,6 +597,7 @@ export function quantize(t: Tensor, config: QuantizationOptions & {
     format: QuantFormat;
     storage?: Omit<WeightOptions['storage'], 'format'|'quantization'>;
 }): Tensor {
+    if (engine().isTapeOn()) invalid('Quantize outside the tape or use fakeQuantize for QAT.');
     options(config, ['format', 'groupSize', 'scaleDtype', 'storage']);
     const {format, groupSize, scaleDtype, storage = {}} = config;
     options(storage, ['layout', 'residency', 'maxBufferBytes', 'transferBytes', 'chunkRows']);
@@ -597,18 +614,19 @@ export function quantize(t: Tensor, config: QuantizationOptions & {
  * @returns A new tensor owned by the caller.
  */
 export function dequantize(t: Tensor, config: {dtype?: 'float16'|'float32'} = {}): Tensor {
+    if (engine().isTapeOn()) invalid('Dequantize frozen weights before recording gradients.');
     options(config, ['dtype']);
     if (!isQuantized(t)) invalid('Expected a live quantized weight.');
     const gpu = active();
     const store = gpu.tensorMap.get(t.dataId).storage!;
     const {dtype = store.dtype} = config;
     if (dtype !== 'float32' && (dtype !== 'float16' || !gpu.device.features.has('shader-f16'))) {
-        throw new TensorGPUError('TG_DTYPE_UNSUPPORTED', 'dequantize', 'Check dtype and shader-f16.', {dtype});
+        throw new TensorEdgeError('TE_DTYPE_UNSUPPORTED', 'dequantize', 'Check dtype and shader-f16.', {dtype});
     }
     const size = Math.ceil(t.size * util.bytesPerElement(dtype) / 4) * 4;
     const limit = Math.min(gpu.device.limits.maxBufferSize, gpu.device.limits.maxStorageBufferBindingSize);
     if (size > limit) {
-        throw new TensorGPUError('TG_BUFFER_LIMIT_EXCEEDED', 'dequantize',
+        throw new TensorEdgeError('TE_BUFFER_LIMIT_EXCEEDED', 'dequantize',
             'Expansion needs a single output buffer. Use fused MatMul or Gather.', {size, limit});
     }
     const result = gpu.makeTensorInfo(t.shape.slice(), dtype, t.size ? undefined : new Float32Array(0));
@@ -650,7 +668,7 @@ export function createRowCache(maxBytes: number) {
     function validate(id: number, parts: Uint8Array[]) {
         if (!Number.isSafeInteger(id) || id < 0 || !parts.length ||
             parts.some(part => !(part instanceof Uint8Array) || !part.byteLength)) {
-            throw new TensorGPUError('TG_STORAGE_CONFIG', 'rowCache',
+            throw new TensorEdgeError('TE_STORAGE_CONFIG', 'rowCache',
                 'Expected a non-negative row ID and nonempty Uint8Array parts.');
         }
         return parts.reduce((sum, part) => sum + part.byteLength, 0);
@@ -666,7 +684,7 @@ export function createRowCache(maxBytes: number) {
                 return false;
             }
             if (size !== row.byteLength) {
-                throw new TensorGPUError('TG_STORAGE_CONFIG', 'rowCache',
+                throw new TensorEdgeError('TE_STORAGE_CONFIG', 'rowCache',
                     'Destination size differs from stored row.', {id, size, expected: row.byteLength});
             }
             pool.touch(row);

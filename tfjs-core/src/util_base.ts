@@ -748,7 +748,7 @@ export function isPromise(object: any): object is Promise<unknown> {
   return object && object.then && typeof object.then === 'function';
 }
 
-// TensorGPU.js: round a float32 host view to IEEE binary16, ties to even.
+// TensorEdge.js: round a float32 host view to IEEE binary16, ties to even.
 // Keep the byte representation separate from the decoded JS values.
 export function binary16Bits(values: Float32Array): Uint16Array {
   const input = new Uint32Array(values.buffer, values.byteOffset, values.length);

@@ -180,6 +180,7 @@ export interface TensorTracker {
   makeVariable(
       initialValue: Tensor, trainable?: boolean, name?: string,
       dtype?: DataType): Variable;
+  validateVariableStorage?(value: Tensor): void;
   incRef(a: Tensor, backend: Backend): void;
   disposeTensor(t: Tensor): void;
   disposeVariable(v: Variable): void;
@@ -594,6 +595,8 @@ export class Variable<R extends Rank = Rank> extends Tensor<R> {
           `shape of the new value (${newValue.shape}) and ` +
           `previous value (${this.shape}) must match`);
     }
+    // TensorEdge 10.0: reject managed storage before releasing the old value.
+    trackerFn().validateVariableStorage?.(newValue);
     trackerFn().disposeTensor(this);
     this.dataId = newValue.dataId;
     trackerFn().incRef(this, null /* backend */);

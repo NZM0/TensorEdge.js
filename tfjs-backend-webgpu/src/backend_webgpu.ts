@@ -23,6 +23,7 @@ import {AdapterInfo} from './adapter_info';
 import {decodeHalf, HalfProgram} from './half_program';
 import {QuantSpec, QuantStage, quantShader} from './quantization';
 import type {RowStorage} from './storage';
+import {tileEligible, tileShader} from './prefill_tile';
 import {storageProgram} from './storage_program';
 import {BufferManager} from './buffer_manager';
 import {TextureManager} from './texture_manager';
@@ -203,8 +204,14 @@ export class WebGPUBackend extends KernelBackend {
     }
 
     if (tensorData.complexTensorInfos != null) {
-      this.disposeData(tensorData.complexTensorInfos.real.dataId);
-      this.disposeData(tensorData.complexTensorInfos.imag.dataId);
+      // TensorEdge: a component's last owner can be this complex tensor.
+      // Notify Core only when the underlying id has no other owners.
+      const {real, imag} = tensorData.complexTensorInfos;
+      for (const component of [real, imag]) {
+        if (this.disposeData(component.dataId)) {
+          engine().removeDataId(component.dataId, this);
+        }
+      }
     }
 
     if (this.commandQueueOwnedIds.has(dataId)) {
@@ -281,7 +288,7 @@ export class WebGPUBackend extends KernelBackend {
     }
     if (dtype === 'float16') {
       if (!this.device.features.has('shader-f16')) {
-        throw new Error('TensorGPU.js: shader-f16 is unavailable.');
+        throw new Error('TensorEdge.js: shader-f16 is unavailable.');
       }
       const count = util.sizeFromShape(shape);
       const size = Math.ceil(count / 2) * 4;
@@ -592,7 +599,12 @@ export class WebGPUBackend extends KernelBackend {
       const data = await this.getBufferData(tensorData.resource as GPUBuffer);
       vals = util.convertBackendValuesAndArrayBuffer(data, tensorData.dtype);
     }
-    this.convertAndCacheOnCPU(dataId, vals);
+    // TensorEdge: submission already captured the read. The last owner may
+    // have disposed the id while the staging buffer was mapped. Never trigger
+    // a moveData lookup or cache stale bytes in a replacement entry.
+    if (this.tensorMap.has(dataId) && this.tensorMap.get(dataId) === tensorData) {
+      tensorData.values = vals;
+    }
     return vals;
   }
 
@@ -618,17 +630,7 @@ export class WebGPUBackend extends KernelBackend {
     if (dtype === 'complex64') {
       throw new Error(`Cannot write to a complex64 dtype. `);
     }
-    const dataId = {id: this.nextDataId()};
-    this.tensorMap.set(dataId, {
-      dtype,
-      shape,
-      values: null,
-      refCount: 1,
-      external: webGPUData.zeroCopy
-    });
-    const tensorData = this.tensorMap.get(dataId);
-    const size = webgpu_util.GPUBytesPerElement(tensorData.dtype) *
-        util.sizeFromShape(tensorData.shape);
+    const size = webgpu_util.GPUBytesPerElement(dtype) * util.sizeFromShape(shape);
     if (webGPUData.buffer.size < size) {
       throw new Error(`GPUBuffer size(${
           webGPUData.buffer.size}) is smaller than tensor size(${size})!`);
@@ -644,7 +646,12 @@ export class WebGPUBackend extends KernelBackend {
     if (webGPUData.zeroCopy !== true) {
       buffer = this.copyBuffer(buffer);
     }
-    tensorData.resource = buffer;
+    // TensorEdge: rejected imports must never enter the data id registry.
+    const dataId = {id: this.nextDataId()};
+    this.tensorMap.set(dataId, {
+      dtype, shape, values: null, refCount: 1, external: webGPUData.zeroCopy,
+      resource: buffer
+    });
     return engine().makeTensorFromDataId(dataId, shape, dtype, this);
   }
 
@@ -863,9 +870,12 @@ export class WebGPUBackend extends KernelBackend {
   private halfPipelines = new Map<string, GPUComputePipeline>();
 
   // Opt-in policy for managed, unquantized FP16 matrices only.
-  lastQuantizedSelection: ReturnType<typeof storageProgram>['selection'] = null;
+  lastQuantizedSelection: (NonNullable<ReturnType<typeof storageProgram>['selection']> &
+      {prefill?: 'tile'|'fused'})|null = null;
   quantizedVectorWidth: 1|4|'auto' = 1;
   quantizedThreadsPerOutput: 1|2|4|8|16|32|64|'auto' = 1;
+  prefill: 'off'|'tile'|'auto' = 'off';
+  prefillCounts = {tile: 0, fused: 0};
   quantizedGroupScale: boolean|'auto' = false;
   quantizedMatMul: 'scalar'|'packed' = 'scalar';
   mixedStorage: 'off'|'round'|'fp32' = 'off';
@@ -874,9 +884,14 @@ export class WebGPUBackend extends KernelBackend {
     const {dtype, shape} = storage;
     const dataId = {
       id: this.nextDataId(),
+      frozenMatMulKernel: storage.quant && dtype === 'float32' ? 'TensorEdgeFrozenProjection' : undefined,
       acceptsFloatInput: () => dtype === 'float16' && !storage.quant &&
           this.mixedStorage !== 'off',
       validateStorage(op: string, input: string, backend: string, tape: boolean) {
+        if (storage.quant && dtype === 'float32' && backend === 'webgpu' &&
+            input === 'b' && (op === 'TensorEdgeFrozenProjection' || op === 'TensorEdgeFrozenInputGrad')) {
+          return;
+        }
         const supported = op === 'Identity' || op === 'Reshape' ||
             (op === 'BatchMatMul' && input === 'b') ||
             (op === 'GatherV2' && input === 'x');
@@ -947,22 +962,33 @@ export class WebGPUBackend extends KernelBackend {
   }
 
   runStorage(weight: TensorInfo, input: TensorInfo, gather: boolean, mixed = true,
-             target?: {result: TensorInfo, first: number}): TensorInfo {
+             target?: {result: TensorInfo, first: number}, inputGrad = false, up?: TensorInfo): TensorInfo {
     const storage = this.tensorMap.get(weight.dataId).storage!;
     const mode = !target && storage.dtype === 'float16' && !storage.quant &&
         (gather || input.dtype === 'float32') ? this.mixedStorage : 'off';
-    const {shape, count, key, code, passes, dtype, selection} =
+    const {shape, count, key: normalKey, code, passes, dtype, selection} =
         storageProgram(storage, weight, input, gather, mixed, this.device.limits, mode,
                        !target && this.quantizedMatMul === 'packed',
                        this.quantizedVectorWidth, this.quantizedThreadsPerOutput,
-                       this.quantizedGroupScale);
-    if (selection && count && passes.length) this.lastQuantizedSelection = selection;
+                       this.quantizedGroupScale, inputGrad);
+    const second = up ? this.tensorMap.get(up.dataId).storage : undefined;
+    const tile = this.prefill !== 'off' && !target && !gather && !inputGrad &&
+        !engine().state.gradientDepth && this.quantizedMatMul === 'packed' &&
+        tileEligible(storage, weight, input, this.device.limits, second);
+    if (up && (!tile || !second)) throw Error('Unsupported fused projection.');
+    const key = tile ? (up ? 'prefill_gelu_v1' : 'prefill_tile_v1') : normalKey;
+    if (selection && count && passes.length) {
+      this.lastQuantizedSelection = tile ? {
+        ...selection, vectorWidth: 4, threadsPerOutput: 1, groupScale: false,
+        prefill: up ? 'fused' : 'tile'
+      } : selection;
+    }
     if (!count || !passes.length) {
       return this.makeTensorInfo(shape, dtype, new Float32Array(count));
     }
     let pipeline = this.halfPipelines.get(key);
     if (!pipeline) {
-      const module = this.device.createShaderModule({label: key, code});
+      const module = this.device.createShaderModule({label: key, code: tile ? tileShader(!!up) : code});
       pipeline = this.device.createComputePipeline({
         label: key, layout: 'auto', compute: {module, entryPoint: 'main'}
       });
@@ -982,6 +1008,7 @@ export class WebGPUBackend extends KernelBackend {
           !this.tensorMap.get(input.dataId).external;
       let completed = false;
       try {
+        let chunkIndex = 0;
         for (const {buffer, scales, dims, work, x, y} of passes) {
           // Use the existing output stride and column offset uniforms.
           if (target) {
@@ -992,10 +1019,14 @@ export class WebGPUBackend extends KernelBackend {
             this.tensorToBinding(input), {buffer}, this.tensorToBinding(result),
             this.makeUniforms([
               {type: 'uint32', data: dims},
-              {type: 'uint32', data: [work, x * 64, storage.quant?.groupSize ?? 0, 0]}
+              {type: 'uint32', data: [work, x * 64, storage.quant?.groupSize ?? 0, tile ? shape[0] : 0]}
             ])
           ];
           if (scales) bindings.push({buffer: scales});
+          if (second) {
+            const part = second.chunks[chunkIndex++];
+            bindings.push({buffer: part.buffer}, {buffer: part.scales!});
+          }
           const group = this.device.createBindGroup({
             layout: pipeline.getBindGroupLayout(0),
             entries: bindings.map((resource, binding) => ({binding, resource}))
@@ -1003,12 +1034,18 @@ export class WebGPUBackend extends KernelBackend {
           const pass = this.commandEncoder.beginComputePass();
           pass.setPipeline(pipeline);
           pass.setBindGroup(0, group);
-          pass.dispatchWorkgroups(x, y);
+          if (tile) {
+            pass.dispatchWorkgroups(Math.ceil(dims[1] / 32), Math.ceil(shape[0] / 16));
+            this.prefillCounts[up ? 'fused' : 'tile']++;
+          } else {
+            pass.dispatchWorkgroups(x, y);
+          }
           pass.end();
         }
         if (batch) {
           // Keep all chunks (including scales) and standard operands alive.
           this.commandQueueOwnedIds.add(weight.dataId);
+          if (up) this.commandQueueOwnedIds.add(up.dataId);
           this.commandQueueOwnedIds.add(input.dataId);
           this.commandQueueOwnedIds.add(result.dataId);
           this.dispatchCountInPass += passes.length;
@@ -1030,7 +1067,7 @@ export class WebGPUBackend extends KernelBackend {
   runHalfProgram(program: HalfProgram): TensorInfo {
     const {inputs, shape, dtype, dims, groups, key, code} = program;
     if (!this.device.features.has('shader-f16')) {
-      throw new Error('TensorGPU.js: shader-f16 is unavailable.');
+      throw new Error('TensorEdge.js: shader-f16 is unavailable.');
     }
     const limit = this.device.limits.maxComputeWorkgroupsPerDimension;
     if (groups.some(n => n > limit)) throw new Error('float16 dispatch too large');

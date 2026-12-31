@@ -1,4 +1,6 @@
-import {backend, getBackend} from '@tensorflow/tfjs-core';
+import {tileEligible} from './prefill_tile';
+import {gelu} from './edge_nn';
+import {backend, getBackend, engine, matMul, mul, tidy, Tensor} from '@tensorflow/tfjs-core';
 
 import {WebGPUBackend} from './backend_webgpu';
 
@@ -13,11 +15,11 @@ const modes = new WeakMap<WebGPUBackend, boolean>();
 
 function activeBackend(): WebGPUBackend {
     if (getBackend() !== 'webgpu') {
-        throw new Error('TensorGPU.js: await tf.setBackend("webgpu") first.');
+        throw new Error('TensorEdge.js: await tf.setBackend("webgpu") first.');
     }
     const current = backend();
     if (!(current instanceof WebGPUBackend)) {
-        throw new Error('TensorGPU.js: a different WebGPU backend is active.');
+        throw new Error('TensorEdge.js: a different WebGPU backend is active.');
     }
     return current;
 }
@@ -82,13 +84,19 @@ export function matMulPlan(dtype: 'float16'|'float32') {
         throw new TypeError('Unsupported matrix dtype: ' + dtype);
     }
     if (dtype === 'float16' && !nativeF16) {
-        throw new Error('TensorGPU.js: shader-f16 is unavailable.');
+        throw new Error('TensorEdge.js: shader-f16 is unavailable.');
     }
     const storage = dtype === 'float16' ? 'f16' : 'f32';
     const accumulator = auto ? 'f32' : storage;
     return {storage, accumulator, key: [storage, accumulator].join('/')};
 }
-export * from './storage';
+export {
+    beginMemoryProfile, clearBufferPool, createRowCache, dequantize, getMemoryPolicy,
+    isQuantized, memory, quantize, readWeightChunks, setMemoryPolicy, storageInfo,
+    weight, withStorageBatch, RowStorage, TensorEdgeError
+} from './storage';
+export type {MemoryPolicy, WeightOptions, ManagedStorageInfo} from './storage';
+export type {QuantFormat, QuantizationOptions, PackedWeight} from './quantization';
 /** Returns the cache usage and counters of a file-backed weight handle. */
 export function cacheInfo(weight: import('./weights').Weight) {
     return weight.cacheInfo();
@@ -106,11 +114,12 @@ export function setQuantizedMatMul(mode: 'scalar'|'packed'): void {
     if (mode !== 'scalar' && mode !== 'packed') {
         throw new TypeError('Expected scalar or packed for quantized MatMul.');
     }
-    const gpu = activeBackend();
-    gpu.quantizedMatMul = mode;
-    gpu.quantizedVectorWidth = 1;
-    gpu.quantizedThreadsPerOutput = 1;
-    gpu.quantizedGroupScale = false;
+    setOptimizationPolicy({
+        prefill: 'off',
+        quantizedMatMul: {
+            packed: mode === 'packed', vectorWidth: 1, threadsPerOutput: 1, groupScale: false
+        }
+    });
 }
 
 /** Returns the requested policy, including when a shape requires fallback. */
@@ -120,6 +129,8 @@ export function getQuantizedMatMul(): 'scalar'|'packed' {
 
 /** Optional overrides for resident group-32 projections. Omitted fields are preserved. */
 export interface OptimizationPolicy {
+    /** Experimental inference policy. Off by default. Auto permits gated fusion. */
+    prefill?: 'off'|'tile'|'auto';
     quantizedMatMul?: 'auto'|{
         packed?: boolean;
         vectorWidth?: 1|4|'auto';
@@ -134,6 +145,7 @@ export interface OptimizationPolicy {
 export function getOptimizationPolicy() {
     const gpu = activeBackend();
     return {
+        prefill: gpu.prefill,
         quantizedMatMul: {
             packed: gpu.quantizedMatMul === 'packed',
             vectorWidth: gpu.quantizedVectorWidth,
@@ -147,7 +159,7 @@ export function getOptimizationPolicy() {
  * Return a copy of the last nonempty quantized projection selection, or null.
  * This is a kernel selection, not evidence of GPU completion. Gather is excluded.
  */
-export function getLastQuantizedMatMul() {
+export function getLastQuantizedMatMul(): WebGPUBackend['lastQuantizedSelection'] {
     const selected = activeBackend().lastQuantizedSelection;
     return selected ? {...selected} : null;
 }
@@ -176,8 +188,15 @@ export function setOptimizationPolicy(options: OptimizationPolicy): void {
             throw new TypeError('Invalid WebGPU optimization policy.');
         }
     };
-    validate(options, ['quantizedMatMul']);
-    if (!Object.prototype.hasOwnProperty.call(options, 'quantizedMatMul')) return;
+    validate(options, ['quantizedMatMul', 'prefill']);
+    const prefill = Object.prototype.hasOwnProperty.call(options, 'prefill') ? options.prefill : gpu.prefill;
+    if (prefill !== 'off' && prefill !== 'tile' && prefill !== 'auto') {
+        throw new TypeError('Expected prefill off, tile or auto.');
+    }
+    if (!Object.prototype.hasOwnProperty.call(options, 'quantizedMatMul')) {
+        gpu.prefill = prefill;
+        return;
+    }
     const overrides = options.quantizedMatMul === 'auto' ?
         {packed: true, vectorWidth: 'auto', threadsPerOutput: 'auto', groupScale: 'auto'} as const :
         options.quantizedMatMul;
@@ -197,6 +216,38 @@ export function setOptimizationPolicy(options: OptimizationPolicy): void {
     gpu.quantizedVectorWidth = vectorWidth;
     gpu.quantizedThreadsPerOutput = threadsPerOutput;
     gpu.quantizedGroupScale = groupScale;
+    gpu.prefill = prefill;
 }
 
-export {gelu, rmsNorm, FusedOptions, RmsNormOptions} from './edge_nn';
+export {gelu, rmsNorm} from './edge_nn';
+export type {FusedOptions, RmsNormOptions} from './edge_nn';
+
+export {rope, attention, createKVCache, cachedAttention} from './edge_attention';
+export type {RopeOptions, AttentionOptions, TrainingAttentionOptions, KVCacheOptions, KVCache} from './edge_attention';
+export {fakeQuantize, loraLinear} from './edge_quant_grad';
+export type {FakeQuantOptions, LoraOptions} from './edge_quant_grad';
+
+
+/** Cumulative dispatch counters on this backend, independent of timing. */
+export function getPrefillStats() {
+    return {...activeBackend().prefillCounts};
+}
+
+/** GELU(x gate^T) * (x up^T). On tape use the original differentiable ops. */
+export function gatedGelu(x: Tensor, gate: Tensor, up: Tensor): Tensor {
+    const gpu = activeBackend();
+    if ([x, gate, up].some(t => t.isDisposed || t.rank !== 2 || t.dtype !== 'float32') ||
+        gate.shape[0] !== up.shape[0] || gate.shape[1] !== up.shape[1] || x.shape[1] !== gate.shape[1]) {
+        throw Error('Expected FP32 x[M,K] and gate/up[N,K].');
+    }
+    if (gpu.prefill === 'auto' && gpu.quantizedMatMul === 'packed' &&
+        !engine().state.gradientDepth && [x, gate, up].every(t => gpu.tensorMap.has(t.dataId))) {
+        const other = gpu.tensorMap.get(up.dataId).storage;
+        if (other && !gpu.tensorMap.get(x.dataId).storage &&
+            tileEligible(gpu.tensorMap.get(gate.dataId).storage, gate, x, gpu.device.limits, other)) {
+            const result = gpu.runStorage(gate, x, false, true, undefined, false, up);
+            return engine().makeTensorFromTensorInfo(result, gpu);
+        }
+    }
+    return tidy(() => mul(gelu(matMul(x, gate, false, true)), matMul(x, up, false, true)));
+}

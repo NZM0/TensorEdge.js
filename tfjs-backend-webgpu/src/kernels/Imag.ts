@@ -26,7 +26,11 @@ export function imag(args: {inputs: ImagInputs, backend: WebGPUBackend}):
   const {input} = inputs;
   const inputData = backend.tensorMap.get(input.dataId);
 
-  return identity({inputs: {x: inputData.complexTensorInfos.imag}, backend});
+  // TensorEdge: a reshape view can have a different shape from its
+  // stored components. Keep the shared data id and retain it exactly once.
+  const component = inputData.complexTensorInfos.imag;
+  const x = {...component, shape: input.shape};
+  return identity({inputs: {x}, backend});
 }
 
 export const imagConfig: KernelConfig = {

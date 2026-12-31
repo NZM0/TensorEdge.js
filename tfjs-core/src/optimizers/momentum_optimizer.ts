@@ -16,7 +16,7 @@
  */
 
 import {ENGINE} from '../engine';
-import {dispose, tidy} from '../globals';
+import {dispose, keep, tidy} from '../globals';
 import {add} from '../ops/add';
 import {mul} from '../ops/mul';
 import {scalar} from '../ops/scalar';
@@ -88,6 +88,7 @@ export class MomentumOptimizer extends SGDOptimizer {
   }
 
   override dispose(): void {
+    super.dispose();  // TensorEdge 10.0: release the inherited learning-rate scalar.
     this.m.dispose();
     if (this.accumulations != null) {
       dispose(this.accumulations.map(v => v.variable));
@@ -100,6 +101,10 @@ export class MomentumOptimizer extends SGDOptimizer {
    * @param momentum
    */
   setMomentum(momentum: number) {
+    // TensorEdge 10.7. Keep the update scalar in sync with getConfig().
+    const next = keep(scalar(momentum));
+    this.m.dispose();
+    this.m = next;
     this.momentum = momentum;
   }
 

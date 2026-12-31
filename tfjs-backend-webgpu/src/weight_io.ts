@@ -1,4 +1,4 @@
-import {TensorGPUError} from './storage_error';
+import {TensorEdgeError} from './storage_error';
 
 /** Random-access source. Each read must return an ArrayBuffer of exactly the requested byte length. */
 export interface DataSource {
@@ -17,7 +17,7 @@ export type Input = DataSource|ArrayBuffer|Uint8Array|Blob|string;
 export type Files = Record<string, Input>|Map<string, Input>;
 
 export function ioError(message: string, details = {}): never {
-    throw new TensorGPUError('TG_IO_READ_FAILED', 'weights', message, details);
+    throw new TensorEdgeError('TE_IO_READ_FAILED', 'weights', message, details);
 }
 
 export function checkRange(size: number, start: number, length: number) {
@@ -83,7 +83,7 @@ export async function dataSource(input: Input): Promise<DataSource> {
                 }
                 return result;
             } catch (error) {
-                if (error instanceof TensorGPUError) throw error;
+                if (error instanceof TensorEdgeError) throw error;
                 ioError(String(error), {offset, length});
             }
         }

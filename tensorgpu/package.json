@@ -1,0 +1,16 @@
+{
+    "name": "tensorgpu-lab",
+    "version": "0.1.0",
+    "private": true,
+    "scripts": {
+        "docs:build": "node ../website/build.mjs",
+        "release:prepare": "node distribution/prepare.mjs",
+        "release:check": "node tests/release.mjs",
+        "build": "node dev.mjs --build"
+    },
+    "dependencies": {
+        "@tensorflow/tfjs": "4.22.0",
+        "@tensorflow/tfjs-backend-cpu": "4.22.0",
+        "esbuild": "0.25.12"
+    }
+}

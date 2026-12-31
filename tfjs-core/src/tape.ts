@@ -33,6 +33,15 @@ export type NamedGradientMap = {
   [inputName: string]: () => Tensor;
 };
 
+// TensorEdge: the tape accumulates float32 gradients. A real gradient for
+// a complex variable can silently update only one component.
+function rejectComplexGradient(op: string): never {
+  throw Object.assign(new Error(
+      'TensorEdge: complex64 automatic differentiation is unsupported at ' +
+      op + '. Use separate float32 real and imaginary variables and real ops.'),
+      {code: 'TE_COMPLEX_GRAD_UNSUPPORTED'});
+}
+
 /**
  * Computes a list of TapeNodes that connect x to y, filtering everything else
  * out and preserving the order of the original tape elements.
@@ -43,6 +52,9 @@ export type NamedGradientMap = {
  */
 export function getFilteredNodesXToY(
     tape: TapeNode[], xs: Tensor[], y: Tensor): TapeNode[] {
+  if (y.dtype === 'complex64') {
+    rejectComplexGradient('output');
+  }
   // Forward pass to compute all the nodes and Tensors that are transitively a
   // function of x.
   const tensorsFromX: {[tensorId: number]: boolean} = {};
@@ -105,6 +117,11 @@ export function getFilteredNodesXToY(
       for (const inputName in node.inputs) {
         const nodeInput = node.inputs[inputName];
         if (tensorsFromX[nodeInput.id]) {
+          // Only inspect edges connecting a requested input to this loss.
+          // Constant complex features and unused branches remain valid.
+          if (nodeInput.dtype === 'complex64') {
+            rejectComplexGradient(node.kernelName);
+          }
           prunedInputs[inputName] = nodeInput;
         }
       }

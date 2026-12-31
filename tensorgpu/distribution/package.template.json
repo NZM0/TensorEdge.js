@@ -1,0 +1,25 @@
+{
+    "name": "tensoredge",
+    "version": "1.0.0",
+    "description": "On-device inference and training with WebGPU. An independent TensorFlow.js fork.",
+    "license": "Apache-2.0",
+    "type": "module",
+    "main": "./tensoredge.mjs",
+    "module": "./tensoredge.mjs",
+    "types": "./index.d.ts",
+    "jsdelivr": "./tensoredge.min.js",
+    "unpkg": "./tensoredge.min.js",
+    "exports": {
+        ".": {
+            "types": "./index.d.ts",
+            "import": "./tensoredge.mjs",
+            "default": "./tensoredge.mjs"
+        },
+        "./tensoredge.min.js": "./tensoredge.min.js",
+        "./package.json": "./package.json"
+    },
+    "files": ["tensoredge.min.js", "tensoredge.mjs", "types", "index.d.ts", "THIRD_PARTY.txt", "NOTICE"],
+    "repository": {"type": "git", "url": "git+https://github.com/NZM0/TensorEdge.js.git"},
+    "bugs": {"url": "https://github.com/NZM0/TensorEdge.js/issues"},
+    "keywords": ["webgpu", "machine-learning", "on-device", "training", "lora", "quantization"]
+}

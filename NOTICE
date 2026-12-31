@@ -1,0 +1,9 @@
+TensorEdge.js 1.0.0
+Independent fork of TensorFlow.js (https://github.com/tensorflow/tfjs).
+Copyright Google LLC and the TensorFlow.js contributors.
+TensorEdge.js contributors modified Core, optimizers, WebGPU kernels, memory
+management, quantization, training and checkpoint support. The bundles and
+declarations were transformed for browser distribution and standalone type
+resolution. Keras optional dictionary keys and symbolic shapes allow missing
+values and unknown dimensions in the packaged types.
+See LICENSE and THIRD_PARTY.txt for the bundled software.
