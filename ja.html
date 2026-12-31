@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TensorEdge.js — WebGPU で学習と推論</title>
+<link rel="stylesheet" href="style.css">
+<header><nav><a class="logo" href="./ja.html">TensorEdge<span>.js</span></a><a href="api/ja.html">API</a><a href="learn/ja.html">学習デモ</a><a class="language" hreflang="en" href="index.html" aria-label="英語に切り替える">
+        <span aria-hidden="true">EN</span><span aria-hidden="true">JP</span></a></nav></header>
+<main>
+<section class="hero">
+<div><small>v1.0.0　 /　 WEBGPU</small>
+<h1>エッジAIを、<br>自由に。</h1>
+<p>推論も、追加学習も、手元のデバイスで。TensorEdge.js は TensorFlow.js から派生した JavaScript ライブラリです。WebGPU を使い、データを端末に置いたままモデルを動かせます。</p>
+<div class="actions"><a class="primary" href="learn/ja.html">学習を試す　↗</a><a class="btn" href="api/ja.html">API リファレンス</a></div></div>
+<div class="heroArt"><svg viewBox="0 0 400 310" aria-hidden="true">
+<defs><pattern id="g" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="10" cy="10" r="1" fill="#385562"/></pattern>
+<linearGradient id="fade" x2="0" y2="1"><stop stop-color="#61edc0" stop-opacity=".45"/><stop offset="1" stop-color="#61edc0" stop-opacity="0"/></linearGradient></defs>
+<rect width="400" height="310" fill="url(#g)"/>
+<path d="M20 215 C72 215 95 46 158 58 S245 268 300 197 S355 95 380 98 V290 H20Z" fill="url(#fade)"/>
+<g fill="none" stroke-width="3"><path d="M20 215 C72 215 95 46 158 58 S245 268 300 197 S355 95 380 98" stroke="#6ce4c4"/><path d="M20 160 Q120 100 190 146 T380 146" stroke="#ffac7c" stroke-dasharray="5 6"/></g>
+<g fill="#132735" stroke="#90ffdc" stroke-width="3"><circle cx="20" cy="215" r="5"/><circle cx="158" cy="58" r="5"/><circle cx="300" cy="197" r="5"/><circle cx="380" cy="98" r="5"/></g></svg><small>01　 /　 学習前と学習後のイメージ</small></div>
+</section>
+<div class="cards">
+<a href="learn/ja.html"><small>DEMO　 /　 重み不要</small><h2>曲線を学習する　↗</h2><p>INT4 の固定重みに小さなアダプタを追加。学習を一時停止し、保存した状態から再開できます。</p></a>
+</div>
+<section class="intro"><small>GET STARTED</small><h2>最初の WebGPU 演算</h2>
+<p>HTTPS または localhost で同梱のスクリプトを読み込みます。</p>
+<pre><code>&lt;script src="./assets/tensoredge.min.js"&gt;&lt;/script&gt;
+&lt;script type="module"&gt;
+    if (!await tf.setBackend("webgpu")) throw Error("WebGPU unavailable");
+    await tf.ready();
+    const y = tf.tidy(() =&gt; tf.webgpu.gelu(tf.tensor1d([-1, 0, 1])));
+    try {
+        console.log(await y.data());
+    } finally {
+        y.dispose();
+    }
+&lt;/script&gt;</code></pre>
+<h2>学習の境界</h2>
+<p>重みを非同期で読むモデルは <code>await model.prepare()</code> で必要なデータを用意します。勾配が必要な計算は <code>optimizer.minimize()</code> の同期コールバック内で実行します。prepare と forward はモデル側で定義するメソッドです。</p>
+<p>圧縮重みは固定です。<a href="api/ja.html#tf.webgpu.loraLinear">LoRA</a> では A と B、<a href="api/ja.html#tf.webgpu.fakeQuantize">QAT</a> では FP32 の元変数を更新します。可変 KV キャッシュは推論専用。複素数の自動微分は未対応です。</p></section>
+<footer><a href="https://github.com/NZM0/TensorEdge.js">TensorEdge.js</a> / <a href="https://github.com/tensorflow/tfjs">独立した TensorFlow.js のフォーク</a> / <a href="LICENSE.txt">Apache 2.0</a> / <a href="https://www.npmjs.com/package/tensoredge">npm</a></footer>
+</main></html>

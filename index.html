@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TensorEdge.js — On-device training and inference with WebGPU</title>
+<link rel="stylesheet" href="style.css">
+<header><nav><a class="logo" href="./">TensorEdge<span>.js</span></a><a href="api/">API</a><a href="learn/">Train</a><a class="language" hreflang="ja" href="ja.html" aria-label="Switch to Japanese">
+        <span aria-hidden="true">EN</span><span aria-hidden="true">JP</span></a></nav></header>
+<main>
+<section class="hero">
+<div><small>v1.0.0　 /　 WEBGPU</small>
+<h1>Edge AI,<br>on your terms.</h1>
+<p>Run inference and fine-tune models on your own device. Built on TensorFlow.js, TensorEdge.js uses JavaScript and WebGPU to keep your data local.</p>
+<div class="actions"><a class="primary" href="learn/">Try training ↗</a><a class="btn" href="api/">API reference</a></div></div>
+<div class="heroArt"><svg viewBox="0 0 400 310" aria-hidden="true">
+<defs><pattern id="g" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="10" cy="10" r="1" fill="#385562"/></pattern>
+<linearGradient id="fade" x2="0" y2="1"><stop stop-color="#61edc0" stop-opacity=".45"/><stop offset="1" stop-color="#61edc0" stop-opacity="0"/></linearGradient></defs>
+<rect width="400" height="310" fill="url(#g)"/>
+<path d="M20 215 C72 215 95 46 158 58 S245 268 300 197 S355 95 380 98 V290 H20Z" fill="url(#fade)"/>
+<g fill="none" stroke-width="3"><path d="M20 215 C72 215 95 46 158 58 S245 268 300 197 S355 95 380 98" stroke="#6ce4c4"/><path d="M20 160 Q120 100 190 146 T380 146" stroke="#ffac7c" stroke-dasharray="5 6"/></g>
+<g fill="#132735" stroke="#90ffdc" stroke-width="3"><circle cx="20" cy="215" r="5"/><circle cx="158" cy="58" r="5"/><circle cx="300" cy="197" r="5"/><circle cx="380" cy="98" r="5"/></g></svg><small>01 / Before and after training (illustration)</small></div>
+</section>
+<div class="cards">
+<a href="learn/"><small>DEMO / No model weights required</small><h2>Fit a curve ↗</h2><p>Train a small adapter on frozen INT4 weights. Pause training, save a checkpoint and resume later.</p></a>
+</div>
+<section class="intro"><small>GET STARTED</small><h2>Your first WebGPU operation</h2>
+<p>Load the bundled script over HTTPS or localhost.</p>
+<pre><code>&lt;script src="./assets/tensoredge.min.js"&gt;&lt;/script&gt;
+&lt;script type="module"&gt;
+    if (!await tf.setBackend("webgpu")) throw Error("WebGPU unavailable");
+    await tf.ready();
+    const y = tf.tidy(() =&gt; tf.webgpu.gelu(tf.tensor1d([-1, 0, 1])));
+    try {
+        console.log(await y.data());
+    } finally {
+        y.dispose();
+    }
+&lt;/script&gt;</code></pre>
+<h2>What belongs inside the training step?</h2>
+<p>For models that read weights asynchronously, call <code>await model.prepare()</code> to fetch the required data. Run differentiable operations inside the synchronous callback passed to <code>optimizer.minimize()</code>. Define prepare and forward on your model.</p>
+<p>Compressed weights stay frozen. <a href="api/#tf.webgpu.loraLinear">LoRA</a> updates A and B, while <a href="api/#tf.webgpu.fakeQuantize">QAT</a> updates the original FP32 variables. Mutable KV caches are for inference only. Complex autodiff is unsupported.</p></section>
+<footer><a href="https://github.com/NZM0/TensorEdge.js">TensorEdge.js</a> / <a href="https://github.com/tensorflow/tfjs">Independent fork of TensorFlow.js</a> / <a href="LICENSE.txt">Apache 2.0</a> / <a href="https://www.npmjs.com/package/tensoredge">npm</a></footer>
+</main></html>

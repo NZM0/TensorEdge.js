@@ -1,0 +1,312 @@
+{
+    "entries": [
+        {
+            "id": "tf.webgpu.gelu",
+            "description": "Applies tanh-approximate GELU to rank 1–4 FP32 inputs with clamping at ±10. Choose ops or fused for first-order gradients using backward.",
+            "group": "Training and inference",
+            "signature": "tf.webgpu.gelu(x: Tensor, options?: FusedOptions): Tensor"
+        },
+        {
+            "id": "tf.webgpu.rmsNorm",
+            "description": "Normalizes the last axis by its root mean square. The trainable weight has one value per feature. Epsilon defaults to 1e-6.",
+            "group": "Training and inference",
+            "signature": "tf.webgpu.rmsNorm(x: Tensor, options?: RmsNormOptions): Tensor"
+        },
+        {
+            "id": "tf.webgpu.gatedGelu",
+            "description": "Multiplies GELU(x gateᵀ) by x upᵀ elementwise. x is [M,K] and both projections are [N,K]. Uses standard operations while recording gradients.",
+            "group": "Training and inference",
+            "signature": "tf.webgpu.gatedGelu(x: Tensor, gate: Tensor, up: Tensor): Tensor"
+        },
+        {
+            "id": "tf.webgpu.rope",
+            "description": "Rotates paired halves using cos and sin shaped [T,1,D], [1,T,1,D] or [B,T,1,D]. Use 1 and 0 for dimensions that should stay fixed.",
+            "group": "Training and inference",
+            "signature": "tf.webgpu.rope(x: Tensor, factors: RopeOptions): Tensor"
+        },
+        {
+            "id": "tf.webgpu.attention",
+            "description": "Accepts Q, K and V shaped [T,H,D] or [B,T,H,D]. Query heads must be a multiple of KV heads. Causal masking defaults to true. Pass lengths for variable-length batches.",
+            "group": "Training and inference",
+            "signature": "tf.webgpu.attention(q: Tensor, k: Tensor, v: Tensor, config?: TrainingAttentionOptions): Tensor"
+        },
+        {
+            "id": "tf.webgpu.createKVCache",
+            "description": "Allocates a mutable inference cache outside autodiff. Use append to add entries, reset to clear the length and dispose to release memory.",
+            "group": "Training and inference",
+            "signature": "tf.webgpu.createKVCache(config: KVCacheOptions): KVCache"
+        },
+        {
+            "id": "tf.webgpu.cachedAttention",
+            "description": "Attends to previously appended keys and values during inference. Use attention for training.",
+            "group": "Training and inference",
+            "signature": "tf.webgpu.cachedAttention(q: Tensor, cache: KVCache, config?: AttentionOptions): Tensor"
+        },
+        {
+            "id": "tf.webgpu.loraLinear",
+            "description": "Computes xWᵀ + (α/r) xAᵀBᵀ with W [N,K], A [r,K] and B [N,r]. Pass A and B to the optimizer. Frozen INT4 and INT8 bases are supported.",
+            "group": "Training and inference",
+            "signature": "tf.webgpu.loraLinear(x: Tensor, weight: Tensor, options: LoraOptions): Tensor"
+        },
+        {
+            "id": "tf.webgpu.fakeQuantize",
+            "description": "Simulates quantization and dequantization for QAT. Approximate gradients update the original FP32 variable.",
+            "group": "Training and inference",
+            "signature": "tf.webgpu.fakeQuantize(x: Tensor, config: FakeQuantOptions): Tensor"
+        },
+        {
+            "id": "tf.saveCheckpoint",
+            "description": "After an update, saves the model ID, trainable FP32 variables, optimizer state and optional JSON metadata in a Blob assembled in memory. Use the same variable order as minimize.",
+            "group": "Saving and resuming",
+            "signature": "tf.saveCheckpoint(options: CheckpointOptions): Promise<Blob>"
+        },
+        {
+            "id": "tf.restoreCheckpoint",
+            "description": "Restore with matching model, variable order, keys and shapes. Use the returned optimizer for the next update and dispose the old one after success. Recover the data position from metadata.",
+            "group": "Saving and resuming",
+            "signature": "tf.restoreCheckpoint(file: Blob, target: CheckpointTarget): Promise<{ optimizer: Optimizer; step: number; metadata: unknown; }>"
+        },
+        {
+            "id": "tf.saveWeights",
+            "description": "Saves weights only. The default is tensoredge. Data is a Blob for MemorySink and undefined for external sinks. The safetensors format returns no separate manifest.",
+            "group": "Saving and resuming",
+            "signature": "tf.saveWeights(weights: Record<string, Tensor>, destination?: MemorySink | null, options?: SaveOptions): Promise<SavedWeights & { data: Blob; }>\ntf.saveWeights(weights: Record<string, Tensor>, destination?: DataSink | null, options?: SaveOptions): Promise<SavedWeights>"
+        },
+        {
+            "id": "tf.openWeights",
+            "description": "Opens metadata as a WeightModel. Load or open only the names you need and dispose the model when done.",
+            "group": "Saving and resuming",
+            "signature": "tf.openWeights(input: WeightInput | WeightArchive, options?: OpenOptions): Promise<WeightModel>"
+        },
+        {
+            "id": "tf.loadWeights",
+            "description": "Loads all weights. Dispose the returned tensors yourself. Use openWeights for selective access to large models.",
+            "group": "Saving and resuming",
+            "signature": "tf.loadWeights(input: WeightInput | WeightArchive, options?: OpenOptions): Promise<Record<string, Tensor<Rank>>>"
+        },
+        {
+            "id": "tf.WeightModel",
+            "description": "Lists names and shapes through keys and info. Dispose each handle returned by open and each tensor returned by load separately.",
+            "group": "Saving and resuming",
+            "signature": "keys(): string[]\ninfo(name: string): WeightInfo\nopen(name: string, opt?: LoadOptions): Promise<Weight>\nload(name: string, opt?: LoadOptions): Promise<Tensor<Rank>>\ndispose(): void"
+        },
+        {
+            "id": "tf.Weight",
+            "description": "A handle returned by WeightModel.open for paged gather, prefetching and streaming. Dispose it after use.",
+            "group": "Saving and resuming",
+            "signature": "name: string\nshape: number[]\nformat: string\ndtype: \"float32\" | \"float16\"\nbyteLength: number\ncacheInfo(): { cpuBytes: number; gpuBytes: number; cpuRows: number; gpuRows: number; cpuHits: number; gpuHits: number; misses: number; sharedReads: number; evictions: number; bytesRead: number; bytesUploaded: number; reads: number; }\nload(): Promise<Tensor<Rank>>\nmatMul(x: Tensor, options?: { transposeWeight?: boolean; }): Promise<Tensor<Rank>>\nprepare({ rows }: { rows: number[] | Int32Array; }): Promise<{ tensor: Tensor<Rank>; indices: Tensor1D; dispose(): void; }>\ngather(rows: number[] | Int32Array): Promise<Tensor<Rank>>\nprefetch(rows?: number[] | Int32Array): Promise<void>\nevict(): void\ndispose(): void"
+        },
+        {
+            "id": "tf.MemorySink",
+            "description": "An in-memory sequential sink. Call blob() after close. Consider a custom DataSink for large files.",
+            "group": "Saving and resuming",
+            "signature": "write(offset: number, data: Uint8Array): Promise<void>\nclose(): Promise<void>\nabort(): Promise<void>\nblob(): Blob"
+        },
+        {
+            "id": "tf.dataSource",
+            "description": "Reads byte ranges from files or URLs. HTTP requests require a 206 response with matching Content-Range.",
+            "group": "Saving and resuming",
+            "signature": "tf.dataSource(input: WeightInput): Promise<DataSource>"
+        },
+        {
+            "id": "tf.webgpu.weight",
+            "description": "Places a [rows, columns] matrix on WebGPU using contiguous or row-partitioned storage.",
+            "group": "Weights and quantization",
+            "signature": "tf.webgpu.weight(values: Float32Array | number[] | PackedWeight, shape: [number, number], config?: WeightOptions): Tensor"
+        },
+        {
+            "id": "tf.webgpu.quantize",
+            "description": "Compresses a matrix as int4-signed, int4-offset or int8-signed frozen weights. Dispose the source and result separately.",
+            "group": "Weights and quantization",
+            "signature": "tf.webgpu.quantize(t: Tensor, config: QuantizationOptions & { format: QuantFormat; storage?: Omit<WeightOptions[\"storage\"], \"format\" | \"quantization\">; }): Tensor"
+        },
+        {
+            "id": "tf.webgpu.dequantize",
+            "description": "Expands compressed weights to float32 by default. Check available memory before expanding.",
+            "group": "Weights and quantization",
+            "signature": "tf.webgpu.dequantize(t: Tensor, config?: { dtype?: \"float16\" | \"float32\"; }): Tensor"
+        },
+        {
+            "id": "tf.webgpu.isQuantized",
+            "description": "Checks for quantized storage. Logical dtype alone does not indicate compression.",
+            "group": "Weights and quantization",
+            "signature": "tf.webgpu.isQuantized(t: Tensor): boolean"
+        },
+        {
+            "id": "tf.webgpu.storageInfo",
+            "description": "Returns shape, layout and storage format. Unquantized tensors may omit groupSize and scaleDtype. Ordinary tensors use standard.",
+            "group": "Weights and quantization",
+            "signature": "tf.webgpu.storageInfo(t: Tensor): ManagedStorageInfo | { shape: number[]; dtype: keyof DataTypeMap; format: keyof DataTypeMap; layout: \"standard\"; allocatedBytes: number; }"
+        },
+        {
+            "id": "tf.webgpu.readWeightChunks",
+            "description": "Passes chunks to a callback in offset order. Read packed values and scales separately. Keep the source alive until completion.",
+            "group": "Weights and quantization",
+            "signature": "tf.webgpu.readWeightChunks(t: Tensor, write: (offset: number, data: Uint8Array) => void | Promise<void>, part?: \"packed\" | \"scales\"): Promise<void>"
+        },
+        {
+            "id": "tf.webgpu.createRowCache",
+            "description": "Creates a CPU row cache with a byte budget. Use info for statistics and clear to release cached rows.",
+            "group": "Weights and quantization",
+            "signature": "tf.webgpu.createRowCache(maxBytes: number): { readInto(id: number, ...parts: Uint8Array[]): boolean; put(id: number, ...parts: Uint8Array[]): void; info(): { rows: number; bytes: number; maxBytes: number; evictions: number; hits: number; misses: number; }; clear(): void; }"
+        },
+        {
+            "id": "tf.webgpu.cacheInfo",
+            "description": "Returns cache statistics for one Weight, including information useful for tracking reloads and evictions.",
+            "group": "Weights and quantization",
+            "signature": "tf.webgpu.cacheInfo(weight: Weight): { cpuBytes: number; gpuBytes: number; cpuRows: number; gpuRows: number; cpuHits: number; gpuHits: number; misses: number; sharedReads: number; evictions: number; bytesRead: number; bytesUploaded: number; reads: number; }"
+        },
+        {
+            "id": "tf.webgpu.RowStorage",
+            "description": "Low-level compatibility class. Prefer weight or WeightModel.",
+            "group": "Weights and quantization",
+            "signature": "tf.webgpu.RowStorage"
+        },
+        {
+            "id": "tf.webgpu.memory",
+            "description": "Reports TE.js allocations in bytes. usedBytes tracks live storage and pooledBytes tracks reusable storage. Browser and OS totals are excluded.",
+            "group": "Memory",
+            "signature": "tf.webgpu.memory(): { cpuCacheBytes: number; gpuCacheBytes: number; usedBytes: number; pooledBytes: number; allocatedBytes: number; peakUsedBytes: number; peakAllocatedBytes: number; usedBuffers: number; pooledBuffers: number; }"
+        },
+        {
+            "id": "tf.webgpu.beginMemoryProfile",
+            "description": "Measures backend-wide peak memory including concurrent work. Call the returned end() in a finally block.",
+            "group": "Memory",
+            "signature": "tf.webgpu.beginMemoryProfile(): { end: () => { start: { allocatedBytes: number; usedBytes: number; pooledBytes: number; usedBuffers: number; pooledBuffers: number; }; end: { allocatedBytes: number; usedBytes: number; pooledBytes: number; usedBuffers: number; pooledBuffers: number; }; elapsedMs: number; peakAllocatedBytes: number; peakUsedBytes: number; peakPooledBytes: number; peakBuffers: number; directUploads: number; directUploadBytes: number; trimmedBytes: number; bytesAtPeak: { uniform: number; upload: number; readback: number; storage: number; other: number; pooled: number; }; submissions: number; totals: { created: number; reused: number; released: number; destroyed: number; }; byUsage: { uniform: { usedBytes: number; peakUsedBytes: number; created: number; createdBytes: number; reused: number; released: number; destroyed: number; destroyedBytes: number; }; upload: { usedBytes: number; peakUsedBytes: number; created: number; createdBytes: number; reused: number; released: number; destroyed: number; destroyedBytes: number; }; readback: { usedBytes: number; peakUsedBytes: number; created: number; createdBytes: number; reused: number; released: number; destroyed: number; destroyedBytes: number; }; storage: { usedBytes: number; peakUsedBytes: number; created: number; createdBytes: number; reused: number; released: number; destroyed: number; destroyedBytes: number; }; other: { usedBytes: number; peakUsedBytes: number; created: number; createdBytes: number; reused: number; released: number; destroyed: number; destroyedBytes: number; }; }; }; }"
+        },
+        {
+            "id": "tf.webgpu.getMemoryPolicy",
+            "description": "Snapshots current buffer, transfer and cache limits. Save it before changing settings.",
+            "group": "Memory",
+            "signature": "tf.webgpu.getMemoryPolicy(): Required<MemoryPolicy>"
+        },
+        {
+            "id": "tf.webgpu.setMemoryPolicy",
+            "description": "Sets byte limits. maxPoolBytes caps the free buffer pool only. Device memory use may exceed this value.",
+            "group": "Memory",
+            "signature": "tf.webgpu.setMemoryPolicy(policy?: Partial<MemoryPolicy>): void"
+        },
+        {
+            "id": "tf.webgpu.clearBufferPool",
+            "description": "Releases unused pooled buffers while preserving live tensors and cached weight rows.",
+            "group": "Memory",
+            "signature": "tf.webgpu.clearBufferPool(): void"
+        },
+        {
+            "id": "tf.webgpu.withStorageBatch",
+            "description": "Batches work inside a synchronous callback. Finish asynchronous reads before entering it.",
+            "group": "Memory",
+            "signature": "tf.webgpu.withStorageBatch<T>(fn: () => T): T"
+        },
+        {
+            "id": "tf.webgpu.getPrecision",
+            "description": "Reports auto, mixedStorage and nativeF16. The last flag reflects device support.",
+            "group": "Precision and optimization",
+            "signature": "tf.webgpu.getPrecision(): { auto: boolean; mixedStorage: \"off\" | \"round\" | \"fp32\"; nativeF16: boolean; }"
+        },
+        {
+            "id": "tf.webgpu.setPrecision",
+            "description": "Sets mixed precision. The round and fp32 modes require auto and shader-f16 support. The default is off.",
+            "group": "Precision and optimization",
+            "signature": "tf.webgpu.setPrecision(options?: PrecisionOptions): void"
+        },
+        {
+            "id": "tf.webgpu.matMulPlan",
+            "description": "Shows matrix multiplication storage and accumulation types for a given logical dtype.",
+            "group": "Precision and optimization",
+            "signature": "tf.webgpu.matMulPlan(dtype: \"float16\" | \"float32\"): { storage: string; accumulator: string; key: string; }"
+        },
+        {
+            "id": "tf.webgpu.getOptimizationPolicy",
+            "description": "Copies the current backend optimization settings for later restoration.",
+            "group": "Precision and optimization",
+            "signature": "tf.webgpu.getOptimizationPolicy(): { prefill: \"auto\" | \"off\" | \"tile\"; quantizedMatMul: { packed: boolean; vectorWidth: 1 | \"auto\" | 4; threadsPerOutput: 1 | \"auto\" | 4 | 2 | 16 | 32 | 8 | 64; groupScale: boolean | \"auto\"; }; }"
+        },
+        {
+            "id": "tf.webgpu.setOptimizationPolicy",
+            "description": "Set prefill to off, tile or auto. Use shape-based auto selection or an explicit quantized matrix multiplication strategy. Inference optimizations are experimental and device dependent.",
+            "group": "Precision and optimization",
+            "signature": "tf.webgpu.setOptimizationPolicy(options: OptimizationPolicy): void"
+        },
+        {
+            "id": "tf.webgpu.getLastQuantizedMatMul",
+            "description": "Returns the last selected quantized matrix multiplication path or null before selection. This does not signal GPU completion.",
+            "group": "Precision and optimization",
+            "signature": "tf.webgpu.getLastQuantizedMatMul(): WebGPUBackend[\"lastQuantizedSelection\"]"
+        },
+        {
+            "id": "tf.webgpu.getPrefillStats",
+            "description": "Reports cumulative dispatch counts by prefill path. Measure elapsed time separately.",
+            "group": "Precision and optimization",
+            "signature": "tf.webgpu.getPrefillStats(): { tile: number; fused: number; }"
+        },
+        {
+            "id": "tf.webgpu.getQuantizedMatMul",
+            "description": "Legacy getter for the requested scalar or packed mode. Use getLastQuantizedMatMul for the selected path.",
+            "group": "Precision and optimization",
+            "signature": "tf.webgpu.getQuantizedMatMul(): \"scalar\" | \"packed\""
+        },
+        {
+            "id": "tf.webgpu.setQuantizedMatMul",
+            "description": "Legacy setter for scalar or packed. Resets prefill and other tuning. Prefer setOptimizationPolicy.",
+            "group": "Precision and optimization",
+            "signature": "tf.webgpu.setQuantizedMatMul(mode: \"scalar\" | \"packed\"): void"
+        },
+        {
+            "id": "tf.webgpu",
+            "description": "WebGPU extension namespace. Check that await tf.setBackend('webgpu') succeeds, then call await tf.ready().",
+            "group": "Backend",
+            "signature": "tf.webgpu"
+        },
+        {
+            "id": "tf.webgpu.TensorEdgeError",
+            "description": "Storage and weight I/O error. Inspect code, operation and details. Rethrow unrecognized errors, including unexpected TypeErrors.",
+            "group": "Backend",
+            "signature": "new tf.webgpu.TensorEdgeError(code: string, operation: string, reason: string, details?: Record<string, unknown>): TensorEdgeError"
+        },
+        {
+            "id": "tf.WebGPUBackend",
+            "description": "WebGPU backend derived from TF.js. Access the active backend via tf.backend(). Avoid relying on internal fields.",
+            "group": "Backend",
+            "signature": "tf.WebGPUBackend"
+        },
+        {
+            "id": "tf.webgpu_util",
+            "description": "TF.js utilities for WebGPU kernel development. Prefer public operations when building models.",
+            "group": "Backend",
+            "signature": "tf.webgpu_util"
+        }
+    ],
+    "types": {
+        "DataSource": "interface DataSource {\n    readonly byteLength: number;\n    read(offset: number, length: number): Promise<ArrayBuffer>;\n}",
+        "DataSink": "interface DataSink {\n    write(offset: number, data: Uint8Array): Promise<void>;\n    close(): Promise<void>;\n    abort(): Promise<void>;\n}",
+        "CheckpointTarget": "interface CheckpointTarget {\n    /** Stable identifier including architecture and any frozen base revision. */\n    modelId: string;\n    /** Same order as the explicit varList passed to minimize. */\n    variables: Variable[];\n    /** Stable keys when runtime names are generated. Defaults to Variable.name. */\n    keys?: string[];\n}",
+        "CheckpointOptions": "interface CheckpointOptions extends CheckpointTarget {\n    optimizer: Optimizer;\n    /** User-owned data position, RNG state, etc. JSON data only. */\n    metadata?: unknown;\n}",
+        "LoadOptions": "interface LoadOptions {\n    dtype?: 'float32'|'float16';\n    storage?: {\n        residency?: 'resident'|'paged'|'streaming';\n        maxBufferBytes?: number;\n        transferBytes?: number;\n        layout?: 'auto'|'chunked'|'contiguous';\n        chunkRows?: number;\n        cache?: {cpuBytes?: number, gpuBytes?: number, policy?: 'lru'};\n    };\n}",
+        "WeightInfo": "interface WeightInfo {\n    name: string;\n    shape: number[];\n    dtype: 'float32'|'float16';\n    format: string;\n    byteLength: number;\n    groupSize?: number;\n    scaleDtype?: 'float32'|'float16'|'bfloat16';\n}",
+        "SaveOptions": "interface SaveOptions {\n    format?: WeightFileFormat;\n    dataFile?: string;\n    transferBytes?: number;\n}",
+        "SavedWeights": "interface SavedWeights {\n    /** Embedded formats carry their metadata in the payload. */\n    manifest: object|undefined;\n    /** Present only for MemorySink, including the default destination. */\n    data: Blob|undefined;\n    files: Record<string, Blob>;\n    byteLength: number;\n}",
+        "WeightInput": "type WeightInput = DataSource|ArrayBuffer|Uint8Array|Blob|string;",
+        "WeightFiles": "type WeightFiles = Record<string, WeightInput>|Map<string, WeightInput>;",
+        "WeightFileFormat": "type WeightFileFormat = 'tensoredge'|'safetensors'|'tfjs'|'raw';",
+        "OpenOptions": "interface OpenOptions {\n    format?: WeightFileFormat;\n    files?: WeightFiles;\n    manifest?: object;\n}",
+        "WeightArchive": "type WeightArchive = {manifest: object, files: WeightFiles};",
+        "PrecisionOptions": "interface PrecisionOptions {\n    /** Use the predefined mixed-precision rules for supported FP16 kernels. Defaults to true. */\n    auto?: boolean;\n    /** FP32 input/output for plain managed half weights. Defaults to off. */\n    mixedStorage?: 'off'|'round'|'fp32';\n}",
+        "MemoryPolicy": "interface MemoryPolicy {\n    maxBufferBytes: number;\n    transferBytes: number;\n    /** Idle GPU buffer budget. Default 64 MiB. Zero disables retention.\n     * Infinity removes only this cap. Device limits and explicit trimming remain.\n     */\n    maxPoolBytes: number;\n    maxCPUCacheBytes: number;\n    maxGPUCacheBytes: number;\n    /** Max size of a reused standard tensor upload via writeBuffer. Zero disables. */\n    directUploadBytes?: number;\n    /** Soft target for managed GPU allocation. Zero disables proactive trimming. */\n    trimAboveBytes?: number;\n    /** Idle bytes allowed during soft trimming. No preallocation. Default zero. */\n    trimReserveBytes?: number;\n    /** Evict by bucket (legacy) or oldest idle release first. */\n    poolEviction?: 'bucket'|'lru';\n}",
+        "WeightOptions": "interface WeightOptions {\n    dtype?: 'float32'|'float16';\n    storage?: Partial<Pick<MemoryPolicy, 'maxBufferBytes'|'transferBytes'>> & {\n        layout?: 'auto'|'contiguous'|'chunked';\n        residency?: 'resident';\n        chunkRows?: number;\n        format?: QuantFormat|'float32'|'float16';\n        quantization?: QuantizationOptions;\n    };\n}",
+        "ManagedStorageInfo": "interface ManagedStorageInfo {\n    shape: number[];\n    dtype: 'float32'|'float16';\n    layout: 'chunked'|'contiguous';\n    format: QuantFormat|'float32'|'float16';\n    groupSize?: number;\n    scaleDtype?: QuantizationOptions['scaleDtype'];\n    scaleBytes?: number;\n    packedBytes?: number;\n    residency: 'resident';\n    transferBytes: number;\n    chunkCount: number;\n    chunkRows: number[];\n    allocatedBytes: number;\n}",
+        "QuantFormat": "type QuantFormat = 'int4-signed'|'int4-offset'|'int8-signed';",
+        "QuantizationOptions": "interface QuantizationOptions {\n    groupSize?: number;\n    scaleDtype?: 'float32'|'float16'|'bfloat16';\n}",
+        "PackedWeight": "interface PackedWeight {\n    packed: Uint8Array|ArrayBuffer;\n    scales: Uint8Array|ArrayBuffer;\n}",
+        "OptimizationPolicy": "interface OptimizationPolicy {\n    /** Experimental inference policy. Off by default. Auto permits gated fusion. */\n    prefill?: 'off'|'tile'|'auto';\n    quantizedMatMul?: 'auto'|{\n        packed?: boolean;\n        vectorWidth?: 1|4|'auto';\n        /** Power of two up to the 64 lanes in a workgroup. */\n        threadsPerOutput?: 1|2|4|8|16|32|64|'auto';\n        /** Sum each group of 32 products before multiplying by its shared scale. */\n        groupScale?: boolean|'auto';\n    };\n}",
+        "FusedOptions": "interface FusedOptions {\n    /** First-order gradient implementation. Higher derivatives use recorded ops. */\n    backward?: 'ops'|'fused';\n}",
+        "RmsNormOptions": "interface RmsNormOptions extends FusedOptions {\n    /** Optional trainable scale with shape [last dimension]. */\n    weight?: Tensor;\n    /** Positive representable FP32 constant under the square root. Default 1e-6. */\n    epsilon?: number;\n}",
+        "RopeOptions": "interface RopeOptions {\n    /** Precomputed per-token factors, [T,1,D], [1,T,1,D] or [B,T,1,D]. */\n    cos: Tensor;\n    sin: Tensor;\n}",
+        "AttentionOptions": "interface AttentionOptions {\n    /** Default true. With false every query sees all available keys. */\n    causal?: boolean;\n    /** Absolute position of the first query. Defaults to key count minus query count. */\n    start?: number;\n    /** Maximum visible keys per causal query, including itself. */\n    windowSize?: number;\n    /** Multiply dot products before softmax. Defaults to 1/sqrt(width). */\n    scale?: number;\n}",
+        "TrainingAttentionOptions": "interface TrainingAttentionOptions extends AttentionOptions {\n    /** Valid token counts for right-padded batched self-attention. Padded query rows return zero. */\n    lengths?: readonly number[];\n}",
+        "KVCacheOptions": "interface KVCacheOptions {\n    capacity: number;\n    /** Number of key/value heads. Query heads must be a multiple of this. */\n    numHeads: number;\n    headDim: number;\n    dtype?: 'float32'|'float16'|'int8';\n}",
+        "KVCache": "interface KVCache extends Readonly<Required<KVCacheOptions>> {\n    readonly length: number;\n    /** Logical storage size at capacity, including INT8 scales. */\n    readonly capacityBytes: number;\n    readonly disposed: boolean;\n    /** Append matching dense FP32 [tokens, numHeads, headDim] tensors. */\n    append(k: Tensor, v: Tensor): void;\n    /** Discard the logical sequence. Does not clear or release the allocation. */\n    reset(): void;\n    /** Release the allocation. Safe to repeat. */\n    dispose(): void;\n    /** Diagnostic copy of the populated INT8 rows only. Caller disposes the result. */\n    snapshotInt8(): Tensor;\n}",
+        "FakeQuantOptions": "type FakeQuantOptions = QuantizationOptions & {format: QuantFormat};",
+        "LoraOptions": "interface LoraOptions {\n    /** [rank, inputWidth] */\n    a: Tensor;\n    /** [outputWidth, rank] */\n    b: Tensor;\n    /** Effective residual multiplier is alpha / rank. Defaults to 1 after division. */\n    alpha?: number;\n}"
+    }
+}

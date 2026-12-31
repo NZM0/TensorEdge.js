@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>曲線を学習する — TensorEdge.js</title>
+<link rel="stylesheet" href="../style.css">
+<header><nav><a class="logo" href="../ja.html">TensorEdge<span>.js</span></a><a href="../api/ja.html">API</a><a aria-current="page" href="./ja.html">学習デモ</a><a class="language" hreflang="en" href="index.html" aria-label="英語に切り替える">
+        <span aria-hidden="true">EN</span><span aria-hidden="true">JP</span></a></nav></header>
+<main class="learn">
+<small>01　 /　 INT4 + LoRA　 /　 WEBGPU</small>
+<h1>曲線を学習する</h1>
+<p>オレンジの点線が目標です。8個の INT4 重みを固定し、LoRA の18個の値を Adam で更新します。1回で最大80ステップ進みます。</p>
+<div class="plot">
+<div class="metrics">
+<div><small>STEP</small><b id="step">0</b></div>
+<div><small>平均二乗誤差</small><b id="loss">—</b></div>
+<div class="legend"><span>━　予測</span><span>┄　目標</span></div>
+</div>
+<svg role="img" aria-label="予測曲線と目標曲線。横軸は入力、縦軸は出力" viewBox="0 0 800 296">
+<path d="M0 28H800 M0 88H800 M0 148H800 M0 208H800 M0 268H800 M200 0V296 M400 0V296 M600 0V296" stroke="#2c4754" fill="none"/>
+<polyline id="target" fill="none" stroke="#ffb984" stroke-dasharray="6 6" stroke-width="4"/>
+<polyline id="curve" fill="none" stroke="#77efd2" stroke-width="3"/>
+</svg>
+</div>
+<div class="actions">
+<button id="run" class="primary" disabled>▶ 学習する</button>
+<button id="reset" disabled>初期化</button>
+<button id="save" disabled>保存</button>
+<button id="load" disabled>復元</button>
+<input type="file" id="file" hidden>
+</div>
+<p id="status" role="status">WebGPU を確認中…</p>
+<details><summary>計算の仕組みと保存内容</summary>
+<p>入力を8個の特徴量に変換し、65点の誤差をまとめて計算します。ランク2の A [2,8] と B [1,2] だけが学習対象です。1ステップごとの実測結果を表示します。この小さな例では、数式と更新対象を観察するために基底より大きいアダプタを使っています。</p>
+<pre>optimizer.minimize(() =&gt; {
+    const y = tf.webgpu.loraLinear(x, w, {a, b});
+    return y.sub(target).square().mean();
+}, false, [a, b]);</pre>
+<p>保存するとアダプタと Adam の状態がファイルになります。ページを再読み込みし、このデモで保存したファイルを「復元」から選ぶと続きを学習できます。固定重みと入力は毎回同じ値から作ります。</p>
+<a href="train.js">ソースを見る</a>　<a href="../api/ja.html#tf.saveCheckpoint">保存 API</a></details>
+</main>
+<script src="../assets/tensoredge.min.js"></script>
+<script type="module" src="train.js"></script>
+</html>

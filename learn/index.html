@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fit a curve — TensorEdge.js</title>
+<link rel="stylesheet" href="../style.css">
+<header><nav><a class="logo" href="../">TensorEdge<span>.js</span></a><a href="../api/">API</a><a aria-current="page" href="./">Train</a><a class="language" hreflang="ja" href="ja.html" aria-label="Switch to Japanese">
+        <span aria-hidden="true">EN</span><span aria-hidden="true">JP</span></a></nav></header>
+<main class="learn">
+<small>01　 /　 INT4 + LoRA　 /　 WEBGPU</small>
+<h1>Fit a curve</h1>
+<p>The dashed orange line is the target. Adam updates 18 LoRA parameters while eight INT4 weights stay frozen. Each run takes up to 80 steps.</p>
+<div class="plot">
+<div class="metrics">
+<div><small>STEP</small><b id="step">0</b></div>
+<div><small>Mean squared error</small><b id="loss">—</b></div>
+<div class="legend"><span>━ Prediction</span><span>┄ Target</span></div>
+</div>
+<svg role="img" aria-label="Prediction and target curves, input on x and output on y" viewBox="0 0 800 296">
+<path d="M0 28H800 M0 88H800 M0 148H800 M0 208H800 M0 268H800 M200 0V296 M400 0V296 M600 0V296" stroke="#2c4754" fill="none"/>
+<polyline id="target" fill="none" stroke="#ffb984" stroke-dasharray="6 6" stroke-width="4"/>
+<polyline id="curve" fill="none" stroke="#77efd2" stroke-width="3"/>
+</svg>
+</div>
+<div class="actions">
+<button id="run" class="primary" disabled>▶ Train</button>
+<button id="reset" disabled>Reset</button>
+<button id="save" disabled>Save</button>
+<button id="load" disabled>Restore</button>
+<input type="file" id="file" hidden>
+</div>
+<p id="status" role="status">Checking WebGPU…</p>
+<details><summary>How training and checkpoints work</summary>
+<p>Each input becomes eight features. Loss is computed across 65 points. Only the rank-two matrices A [2,8] and B [1,2] are trained. The chart shows actual results at each step. This tiny example uses an adapter larger than its base so you can inspect the math.</p>
+<pre>optimizer.minimize(() =&gt; {
+    const y = tf.webgpu.loraLinear(x, w, {a, b});
+    return y.sub(target).square().mean();
+}, false, [a, b]);</pre>
+<p>Save writes the adapter and Adam state to a file. Reload the page and choose Restore to continue from that file. The demo recreates the same inputs and frozen weights each time.</p>
+<a href="train-en.js">View source</a>　<a href="../api/#tf.saveCheckpoint">Checkpoint API</a></details>
+</main>
+<script src="../assets/tensoredge.min.js"></script>
+<script type="module" src="train-en.js"></script>
+</html>

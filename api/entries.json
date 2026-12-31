@@ -1,0 +1,312 @@
+{
+    "entries": [
+        {
+            "id": "tf.webgpu.gelu",
+            "description": "tanh 近似の GELU。入力はランク 1〜4 の FP32。±10 でクランプする。一次勾配は backward に ops または fused を指定。",
+            "group": "学習と推論",
+            "signature": "tf.webgpu.gelu(x: Tensor, options?: FusedOptions): Tensor"
+        },
+        {
+            "id": "tf.webgpu.rmsNorm",
+            "description": "最終軸で RMS 正規化する。weight は最終軸と同じ長さの学習可能なスケール。epsilon の既定値は 1e-6。",
+            "group": "学習と推論",
+            "signature": "tf.webgpu.rmsNorm(x: Tensor, options?: RmsNormOptions): Tensor"
+        },
+        {
+            "id": "tf.webgpu.gatedGelu",
+            "description": "GELU(x gateᵀ) と x upᵀ の要素積。x は [M,K]、gate と up は [N,K]。勾配記録中は通常演算で計算する。",
+            "group": "学習と推論",
+            "signature": "tf.webgpu.gatedGelu(x: Tensor, gate: Tensor, up: Tensor): Tensor"
+        },
+        {
+            "id": "tf.webgpu.rope",
+            "description": "前半と後半を組にして回転する。cos と sin は [T,1,D]、[1,T,1,D] または [B,T,1,D]。回転しない次元には 1 と 0 を使う。",
+            "group": "学習と推論",
+            "signature": "tf.webgpu.rope(x: Tensor, factors: RopeOptions): Tensor"
+        },
+        {
+            "id": "tf.webgpu.attention",
+            "description": "Q・K・V は [T,H,D] または [B,T,H,D]。causal は既定で true。Q のヘッド数は KV のヘッド数の倍数。可変長バッチは lengths で指定する。",
+            "group": "学習と推論",
+            "signature": "tf.webgpu.attention(q: Tensor, k: Tensor, v: Tensor, config?: TrainingAttentionOptions): Tensor"
+        },
+        {
+            "id": "tf.webgpu.createKVCache",
+            "description": "推論用の可変キャッシュを確保する。append で追記し、reset で長さをゼロに戻す。メモリ解放には dispose が必要。自動微分の外で使う。",
+            "group": "学習と推論",
+            "signature": "tf.webgpu.createKVCache(config: KVCacheOptions): KVCache"
+        },
+        {
+            "id": "tf.webgpu.cachedAttention",
+            "description": "追記済みの KV に対してクエリを計算する。推論専用。学習時は通常の attention を使う。",
+            "group": "学習と推論",
+            "signature": "tf.webgpu.cachedAttention(q: Tensor, cache: KVCache, config?: AttentionOptions): Tensor"
+        },
+        {
+            "id": "tf.webgpu.loraLinear",
+            "description": "xWᵀ + (α/r) xAᵀBᵀ を計算。W は [N,K]、A は [r,K]、B は [N,r]。Optimizer の変数リストに A と B を渡す。固定 INT4・INT8 基底にも対応。",
+            "group": "学習と推論",
+            "signature": "tf.webgpu.loraLinear(x: Tensor, weight: Tensor, options: LoraOptions): Tensor"
+        },
+        {
+            "id": "tf.webgpu.fakeQuantize",
+            "description": "QAT 用。FP32 の行列を量子化して浮動小数点に戻し、近似勾配を通す。更新対象は元の FP32 変数。",
+            "group": "学習と推論",
+            "signature": "tf.webgpu.fakeQuantize(x: Tensor, config: FakeQuantOptions): Tensor"
+        },
+        {
+            "id": "tf.saveCheckpoint",
+            "description": "更新完了後にモデル識別子、学習可能な FP32 変数、Optimizer 状態、任意の JSON メタデータを Blob に保存。変数順は minimize と合わせる。全体をメモリ上で組み立てる。",
+            "group": "保存と再開",
+            "signature": "tf.saveCheckpoint(options: CheckpointOptions): Promise<Blob>"
+        },
+        {
+            "id": "tf.restoreCheckpoint",
+            "description": "同じモデル、変数順、キー、形状を用意して復元。戻り値の optimizer を次の更新で使う。古い Optimizer は成功後に解放する。データ位置は metadata から復元。",
+            "group": "保存と再開",
+            "signature": "tf.restoreCheckpoint(file: Blob, target: CheckpointTarget): Promise<{ optimizer: Optimizer; step: number; metadata: unknown; }>"
+        },
+        {
+            "id": "tf.saveWeights",
+            "description": "重みだけを保存する。既定形式は tensoredge。MemorySink なら data は Blob。外部保存先では undefined。safetensors は独立した manifest を返さない。",
+            "group": "保存と再開",
+            "signature": "tf.saveWeights(weights: Record<string, Tensor>, destination?: MemorySink | null, options?: SaveOptions): Promise<SavedWeights & { data: Blob; }>\ntf.saveWeights(weights: Record<string, Tensor>, destination?: DataSink | null, options?: SaveOptions): Promise<SavedWeights>"
+        },
+        {
+            "id": "tf.openWeights",
+            "description": "メタデータを開いて WeightModel を返す。必要な名前だけを load または open し、使用後はモデルを dispose する。",
+            "group": "保存と再開",
+            "signature": "tf.openWeights(input: WeightInput | WeightArchive, options?: OpenOptions): Promise<WeightModel>"
+        },
+        {
+            "id": "tf.loadWeights",
+            "description": "全重みを読み込む。戻り値の Tensor は呼び出し側が解放する。大きなモデルでは openWeights で必要な部分だけを開く。",
+            "group": "保存と再開",
+            "signature": "tf.loadWeights(input: WeightInput | WeightArchive, options?: OpenOptions): Promise<Record<string, Tensor<Rank>>>"
+        },
+        {
+            "id": "tf.WeightModel",
+            "description": "openWeights が返す重み一覧。keys と info で名前と形状を確認できる。open したハンドルと load した Tensor は個別に解放する。",
+            "group": "保存と再開",
+            "signature": "keys(): string[]\ninfo(name: string): WeightInfo\nopen(name: string, opt?: LoadOptions): Promise<Weight>\nload(name: string, opt?: LoadOptions): Promise<Tensor<Rank>>\ndispose(): void"
+        },
+        {
+            "id": "tf.Weight",
+            "description": "WeightModel.open で取得するハンドル。ページ単位の gather、先読み、ストリーミングに利用する。使用後は dispose する。",
+            "group": "保存と再開",
+            "signature": "name: string\nshape: number[]\nformat: string\ndtype: \"float32\" | \"float16\"\nbyteLength: number\ncacheInfo(): { cpuBytes: number; gpuBytes: number; cpuRows: number; gpuRows: number; cpuHits: number; gpuHits: number; misses: number; sharedReads: number; evictions: number; bytesRead: number; bytesUploaded: number; reads: number; }\nload(): Promise<Tensor<Rank>>\nmatMul(x: Tensor, options?: { transposeWeight?: boolean; }): Promise<Tensor<Rank>>\nprepare({ rows }: { rows: number[] | Int32Array; }): Promise<{ tensor: Tensor<Rank>; indices: Tensor1D; dispose(): void; }>\ngather(rows: number[] | Int32Array): Promise<Tensor<Rank>>\nprefetch(rows?: number[] | Int32Array): Promise<void>\nevict(): void\ndispose(): void"
+        },
+        {
+            "id": "tf.MemorySink",
+            "description": "メモリ上の連続した書き込み先。close 後に blob() で結果を取得する。巨大なデータには独自の DataSink を検討する。",
+            "group": "保存と再開",
+            "signature": "write(offset: number, data: Uint8Array): Promise<void>\nclose(): Promise<void>\nabort(): Promise<void>\nblob(): Blob"
+        },
+        {
+            "id": "tf.dataSource",
+            "description": "ファイルや URL から指定範囲を読む。HTTP では Range に対する 206 と一致する Content-Range が必要。",
+            "group": "保存と再開",
+            "signature": "tf.dataSource(input: WeightInput): Promise<DataSource>"
+        },
+        {
+            "id": "tf.webgpu.weight",
+            "description": "2次元の重みを WebGPU 上に配置する。形状は [行, 列]。連続配置と行単位の分割配置を指定できる。",
+            "group": "重みと量子化",
+            "signature": "tf.webgpu.weight(values: Float32Array | number[] | PackedWeight, shape: [number, number], config?: WeightOptions): Tensor"
+        },
+        {
+            "id": "tf.webgpu.quantize",
+            "description": "行列を int4-signed、int4-offset、int8-signed のいずれかで圧縮。固定重みとして扱う。元の Tensor と結果は個別に解放する。",
+            "group": "重みと量子化",
+            "signature": "tf.webgpu.quantize(t: Tensor, config: QuantizationOptions & { format: QuantFormat; storage?: Omit<WeightOptions[\"storage\"], \"format\" | \"quantization\">; }): Tensor"
+        },
+        {
+            "id": "tf.webgpu.dequantize",
+            "description": "圧縮した重みを展開する。既定の dtype は float32。展開後の領域を確保できるか事前に確認する。",
+            "group": "重みと量子化",
+            "signature": "tf.webgpu.dequantize(t: Tensor, config?: { dtype?: \"float16\" | \"float32\"; }): Tensor"
+        },
+        {
+            "id": "tf.webgpu.isQuantized",
+            "description": "この Tensor が量子化ストレージを使うか判定。論理 dtype から圧縮の有無は判断できない。",
+            "group": "重みと量子化",
+            "signature": "tf.webgpu.isQuantized(t: Tensor): boolean"
+        },
+        {
+            "id": "tf.webgpu.storageInfo",
+            "description": "形状、配置、格納形式を取得。groupSize や scaleDtype は非量子化時に未設定。standard は通常の Tensor。",
+            "group": "重みと量子化",
+            "signature": "tf.webgpu.storageInfo(t: Tensor): ManagedStorageInfo | { shape: number[]; dtype: keyof DataTypeMap; format: keyof DataTypeMap; layout: \"standard\"; allocatedBytes: number; }"
+        },
+        {
+            "id": "tf.webgpu.readWeightChunks",
+            "description": "重みの部分データをオフセット順にコールバックへ渡す。packed と scales を分けて読める。完了まで対象を保持する。",
+            "group": "重みと量子化",
+            "signature": "tf.webgpu.readWeightChunks(t: Tensor, write: (offset: number, data: Uint8Array) => void | Promise<void>, part?: \"packed\" | \"scales\"): Promise<void>"
+        },
+        {
+            "id": "tf.webgpu.createRowCache",
+            "description": "バイト上限を指定して CPU 行キャッシュを作る。info で統計を取得し、clear で所有する行を解放する。",
+            "group": "重みと量子化",
+            "signature": "tf.webgpu.createRowCache(maxBytes: number): { readInto(id: number, ...parts: Uint8Array[]): boolean; put(id: number, ...parts: Uint8Array[]): void; info(): { rows: number; bytes: number; maxBytes: number; evictions: number; hits: number; misses: number; }; clear(): void; }"
+        },
+        {
+            "id": "tf.webgpu.cacheInfo",
+            "description": "指定した Weight のキャッシュ統計を調べる。再読込や退避の頻度を確認する際に使う。",
+            "group": "重みと量子化",
+            "signature": "tf.webgpu.cacheInfo(weight: Weight): { cpuBytes: number; gpuBytes: number; cpuRows: number; gpuRows: number; cpuHits: number; gpuHits: number; misses: number; sharedReads: number; evictions: number; bytesRead: number; bytesUploaded: number; reads: number; }"
+        },
+        {
+            "id": "tf.webgpu.RowStorage",
+            "description": "互換用の低水準クラス。通常は weight または WeightModel を通して作成する。",
+            "group": "重みと量子化",
+            "signature": "tf.webgpu.RowStorage"
+        },
+        {
+            "id": "tf.webgpu.memory",
+            "description": "TE.js 管理分をバイト単位で取得。usedBytes は使用中、pooledBytes は再利用待ち。ブラウザ全体や OS の使用量は含まない。",
+            "group": "メモリ",
+            "signature": "tf.webgpu.memory(): { cpuCacheBytes: number; gpuCacheBytes: number; usedBytes: number; pooledBytes: number; allocatedBytes: number; peakUsedBytes: number; peakAllocatedBytes: number; usedBuffers: number; pooledBuffers: number; }"
+        },
+        {
+            "id": "tf.webgpu.beginMemoryProfile",
+            "description": "バックエンド全体のピークを計測する。終了時は finally で戻り値の end() を呼ぶ。他の同時実行処理も含む。",
+            "group": "メモリ",
+            "signature": "tf.webgpu.beginMemoryProfile(): { end: () => { start: { allocatedBytes: number; usedBytes: number; pooledBytes: number; usedBuffers: number; pooledBuffers: number; }; end: { allocatedBytes: number; usedBytes: number; pooledBytes: number; usedBuffers: number; pooledBuffers: number; }; elapsedMs: number; peakAllocatedBytes: number; peakUsedBytes: number; peakPooledBytes: number; peakBuffers: number; directUploads: number; directUploadBytes: number; trimmedBytes: number; bytesAtPeak: { uniform: number; upload: number; readback: number; storage: number; other: number; pooled: number; }; submissions: number; totals: { created: number; reused: number; released: number; destroyed: number; }; byUsage: { uniform: { usedBytes: number; peakUsedBytes: number; created: number; createdBytes: number; reused: number; released: number; destroyed: number; destroyedBytes: number; }; upload: { usedBytes: number; peakUsedBytes: number; created: number; createdBytes: number; reused: number; released: number; destroyed: number; destroyedBytes: number; }; readback: { usedBytes: number; peakUsedBytes: number; created: number; createdBytes: number; reused: number; released: number; destroyed: number; destroyedBytes: number; }; storage: { usedBytes: number; peakUsedBytes: number; created: number; createdBytes: number; reused: number; released: number; destroyed: number; destroyedBytes: number; }; other: { usedBytes: number; peakUsedBytes: number; created: number; createdBytes: number; reused: number; released: number; destroyed: number; destroyedBytes: number; }; }; }; }"
+        },
+        {
+            "id": "tf.webgpu.getMemoryPolicy",
+            "description": "現在のバッファ、転送、キャッシュ上限のスナップショットを取得する。設定変更前に保存しておく。",
+            "group": "メモリ",
+            "signature": "tf.webgpu.getMemoryPolicy(): Required<MemoryPolicy>"
+        },
+        {
+            "id": "tf.webgpu.setMemoryPolicy",
+            "description": "バイト単位で制限を指定する。maxPoolBytes は空きプールの上限。端末全体のメモリ上限にはならない。",
+            "group": "メモリ",
+            "signature": "tf.webgpu.setMemoryPolicy(policy?: Partial<MemoryPolicy>): void"
+        },
+        {
+            "id": "tf.webgpu.clearBufferPool",
+            "description": "未使用のプールを解放する。生存中の Tensor と重みの行キャッシュは維持される。",
+            "group": "メモリ",
+            "signature": "tf.webgpu.clearBufferPool(): void"
+        },
+        {
+            "id": "tf.webgpu.withStorageBatch",
+            "description": "同期のコールバックをまとめて実行する。非同期の読み込みは外で完了させておく。",
+            "group": "メモリ",
+            "signature": "tf.webgpu.withStorageBatch<T>(fn: () => T): T"
+        },
+        {
+            "id": "tf.webgpu.getPrecision",
+            "description": "auto、mixedStorage、nativeF16 の状態を取得する。nativeF16 はデバイスの対応状況。",
+            "group": "精度と最適化",
+            "signature": "tf.webgpu.getPrecision(): { auto: boolean; mixedStorage: \"off\" | \"round\" | \"fp32\"; nativeF16: boolean; }"
+        },
+        {
+            "id": "tf.webgpu.setPrecision",
+            "description": "混合精度ポリシーを設定。mixedStorage の round と fp32 には auto と shader-f16 対応が必要。既定は off。",
+            "group": "精度と最適化",
+            "signature": "tf.webgpu.setPrecision(options?: PrecisionOptions): void"
+        },
+        {
+            "id": "tf.webgpu.matMulPlan",
+            "description": "論理 dtype を指定し、行列積に使う格納型と累積型を確認する。",
+            "group": "精度と最適化",
+            "signature": "tf.webgpu.matMulPlan(dtype: \"float16\" | \"float32\"): { storage: string; accumulator: string; key: string; }"
+        },
+        {
+            "id": "tf.webgpu.getOptimizationPolicy",
+            "description": "バックエンドの現在の最適化設定をコピーする。変更後に元へ戻すために保持できる。",
+            "group": "精度と最適化",
+            "signature": "tf.webgpu.getOptimizationPolicy(): { prefill: \"auto\" | \"off\" | \"tile\"; quantizedMatMul: { packed: boolean; vectorWidth: 1 | \"auto\" | 4; threadsPerOutput: 1 | \"auto\" | 4 | 2 | 16 | 32 | 8 | 64; groupScale: boolean | \"auto\"; }; }"
+        },
+        {
+            "id": "tf.webgpu.setOptimizationPolicy",
+            "description": "prefill は off、tile、auto。量子化行列積は形状に応じた auto または個別設定。推論の最適化は実験的で、端末によって効果が異なる。",
+            "group": "精度と最適化",
+            "signature": "tf.webgpu.setOptimizationPolicy(options: OptimizationPolicy): void"
+        },
+        {
+            "id": "tf.webgpu.getLastQuantizedMatMul",
+            "description": "最後に選択された量子化行列積の経路を取得。初回選択前は null。GPU 完了の通知には使えない。",
+            "group": "精度と最適化",
+            "signature": "tf.webgpu.getLastQuantizedMatMul(): WebGPUBackend[\"lastQuantizedSelection\"]"
+        },
+        {
+            "id": "tf.webgpu.getPrefillStats",
+            "description": "Prefill の実行経路ごとの累積 dispatch 数を取得する。処理時間は別途計測する。",
+            "group": "精度と最適化",
+            "signature": "tf.webgpu.getPrefillStats(): { tile: number; fused: number; }"
+        },
+        {
+            "id": "tf.webgpu.getQuantizedMatMul",
+            "description": "互換用。現在要求している scalar または packed を返す。実際の選択は getLastQuantizedMatMul で確認。",
+            "group": "精度と最適化",
+            "signature": "tf.webgpu.getQuantizedMatMul(): \"scalar\" | \"packed\""
+        },
+        {
+            "id": "tf.webgpu.setQuantizedMatMul",
+            "description": "互換用。scalar または packed を設定し、prefill と追加の調整をリセット。新規コードでは setOptimizationPolicy を推奨。",
+            "group": "精度と最適化",
+            "signature": "tf.webgpu.setQuantizedMatMul(mode: \"scalar\" | \"packed\"): void"
+        },
+        {
+            "id": "tf.webgpu",
+            "description": "WebGPU 拡張の名前空間。先に await tf.setBackend('webgpu') の成功を確認し、await tf.ready() を呼ぶ。",
+            "group": "バックエンド",
+            "signature": "tf.webgpu"
+        },
+        {
+            "id": "tf.webgpu.TensorEdgeError",
+            "description": "ストレージや重み I/O の例外。code、operation、details を参照する。通常の TypeError なども発生するため、未知の例外は再送出する。",
+            "group": "バックエンド",
+            "signature": "new tf.webgpu.TensorEdgeError(code: string, operation: string, reason: string, details?: Record<string, unknown>): TensorEdgeError"
+        },
+        {
+            "id": "tf.WebGPUBackend",
+            "description": "TF.js 由来の WebGPU バックエンド実装。tf.backend() から現在のバックエンドにアクセスできる。内部フィールドへの依存は避ける。",
+            "group": "バックエンド",
+            "signature": "tf.WebGPUBackend"
+        },
+        {
+            "id": "tf.webgpu_util",
+            "description": "TF.js 由来の WebGPU カーネル開発用ユーティリティ。モデル作成時は公開演算を優先する。",
+            "group": "バックエンド",
+            "signature": "tf.webgpu_util"
+        }
+    ],
+    "types": {
+        "DataSource": "interface DataSource {\n    readonly byteLength: number;\n    read(offset: number, length: number): Promise<ArrayBuffer>;\n}",
+        "DataSink": "interface DataSink {\n    write(offset: number, data: Uint8Array): Promise<void>;\n    close(): Promise<void>;\n    abort(): Promise<void>;\n}",
+        "CheckpointTarget": "interface CheckpointTarget {\n    /** Stable identifier including architecture and any frozen base revision. */\n    modelId: string;\n    /** Same order as the explicit varList passed to minimize. */\n    variables: Variable[];\n    /** Stable keys when runtime names are generated. Defaults to Variable.name. */\n    keys?: string[];\n}",
+        "CheckpointOptions": "interface CheckpointOptions extends CheckpointTarget {\n    optimizer: Optimizer;\n    /** User-owned data position, RNG state, etc. JSON data only. */\n    metadata?: unknown;\n}",
+        "LoadOptions": "interface LoadOptions {\n    dtype?: 'float32'|'float16';\n    storage?: {\n        residency?: 'resident'|'paged'|'streaming';\n        maxBufferBytes?: number;\n        transferBytes?: number;\n        layout?: 'auto'|'chunked'|'contiguous';\n        chunkRows?: number;\n        cache?: {cpuBytes?: number, gpuBytes?: number, policy?: 'lru'};\n    };\n}",
+        "WeightInfo": "interface WeightInfo {\n    name: string;\n    shape: number[];\n    dtype: 'float32'|'float16';\n    format: string;\n    byteLength: number;\n    groupSize?: number;\n    scaleDtype?: 'float32'|'float16'|'bfloat16';\n}",
+        "SaveOptions": "interface SaveOptions {\n    format?: WeightFileFormat;\n    dataFile?: string;\n    transferBytes?: number;\n}",
+        "SavedWeights": "interface SavedWeights {\n    /** Embedded formats carry their metadata in the payload. */\n    manifest: object|undefined;\n    /** Present only for MemorySink, including the default destination. */\n    data: Blob|undefined;\n    files: Record<string, Blob>;\n    byteLength: number;\n}",
+        "WeightInput": "type WeightInput = DataSource|ArrayBuffer|Uint8Array|Blob|string;",
+        "WeightFiles": "type WeightFiles = Record<string, WeightInput>|Map<string, WeightInput>;",
+        "WeightFileFormat": "type WeightFileFormat = 'tensoredge'|'safetensors'|'tfjs'|'raw';",
+        "OpenOptions": "interface OpenOptions {\n    format?: WeightFileFormat;\n    files?: WeightFiles;\n    manifest?: object;\n}",
+        "WeightArchive": "type WeightArchive = {manifest: object, files: WeightFiles};",
+        "PrecisionOptions": "interface PrecisionOptions {\n    /** Use the predefined mixed-precision rules for supported FP16 kernels. Defaults to true. */\n    auto?: boolean;\n    /** FP32 input/output for plain managed half weights. Defaults to off. */\n    mixedStorage?: 'off'|'round'|'fp32';\n}",
+        "MemoryPolicy": "interface MemoryPolicy {\n    maxBufferBytes: number;\n    transferBytes: number;\n    /** Idle GPU buffer budget. Default 64 MiB. Zero disables retention.\n     * Infinity removes only this cap. Device limits and explicit trimming remain.\n     */\n    maxPoolBytes: number;\n    maxCPUCacheBytes: number;\n    maxGPUCacheBytes: number;\n    /** Max size of a reused standard tensor upload via writeBuffer. Zero disables. */\n    directUploadBytes?: number;\n    /** Soft target for managed GPU allocation. Zero disables proactive trimming. */\n    trimAboveBytes?: number;\n    /** Idle bytes allowed during soft trimming. No preallocation. Default zero. */\n    trimReserveBytes?: number;\n    /** Evict by bucket (legacy) or oldest idle release first. */\n    poolEviction?: 'bucket'|'lru';\n}",
+        "WeightOptions": "interface WeightOptions {\n    dtype?: 'float32'|'float16';\n    storage?: Partial<Pick<MemoryPolicy, 'maxBufferBytes'|'transferBytes'>> & {\n        layout?: 'auto'|'contiguous'|'chunked';\n        residency?: 'resident';\n        chunkRows?: number;\n        format?: QuantFormat|'float32'|'float16';\n        quantization?: QuantizationOptions;\n    };\n}",
+        "ManagedStorageInfo": "interface ManagedStorageInfo {\n    shape: number[];\n    dtype: 'float32'|'float16';\n    layout: 'chunked'|'contiguous';\n    format: QuantFormat|'float32'|'float16';\n    groupSize?: number;\n    scaleDtype?: QuantizationOptions['scaleDtype'];\n    scaleBytes?: number;\n    packedBytes?: number;\n    residency: 'resident';\n    transferBytes: number;\n    chunkCount: number;\n    chunkRows: number[];\n    allocatedBytes: number;\n}",
+        "QuantFormat": "type QuantFormat = 'int4-signed'|'int4-offset'|'int8-signed';",
+        "QuantizationOptions": "interface QuantizationOptions {\n    groupSize?: number;\n    scaleDtype?: 'float32'|'float16'|'bfloat16';\n}",
+        "PackedWeight": "interface PackedWeight {\n    packed: Uint8Array|ArrayBuffer;\n    scales: Uint8Array|ArrayBuffer;\n}",
+        "OptimizationPolicy": "interface OptimizationPolicy {\n    /** Experimental inference policy. Off by default. Auto permits gated fusion. */\n    prefill?: 'off'|'tile'|'auto';\n    quantizedMatMul?: 'auto'|{\n        packed?: boolean;\n        vectorWidth?: 1|4|'auto';\n        /** Power of two up to the 64 lanes in a workgroup. */\n        threadsPerOutput?: 1|2|4|8|16|32|64|'auto';\n        /** Sum each group of 32 products before multiplying by its shared scale. */\n        groupScale?: boolean|'auto';\n    };\n}",
+        "FusedOptions": "interface FusedOptions {\n    /** First-order gradient implementation. Higher derivatives use recorded ops. */\n    backward?: 'ops'|'fused';\n}",
+        "RmsNormOptions": "interface RmsNormOptions extends FusedOptions {\n    /** Optional trainable scale with shape [last dimension]. */\n    weight?: Tensor;\n    /** Positive representable FP32 constant under the square root. Default 1e-6. */\n    epsilon?: number;\n}",
+        "RopeOptions": "interface RopeOptions {\n    /** Precomputed per-token factors, [T,1,D], [1,T,1,D] or [B,T,1,D]. */\n    cos: Tensor;\n    sin: Tensor;\n}",
+        "AttentionOptions": "interface AttentionOptions {\n    /** Default true. With false every query sees all available keys. */\n    causal?: boolean;\n    /** Absolute position of the first query. Defaults to key count minus query count. */\n    start?: number;\n    /** Maximum visible keys per causal query, including itself. */\n    windowSize?: number;\n    /** Multiply dot products before softmax. Defaults to 1/sqrt(width). */\n    scale?: number;\n}",
+        "TrainingAttentionOptions": "interface TrainingAttentionOptions extends AttentionOptions {\n    /** Valid token counts for right-padded batched self-attention. Padded query rows return zero. */\n    lengths?: readonly number[];\n}",
+        "KVCacheOptions": "interface KVCacheOptions {\n    capacity: number;\n    /** Number of key/value heads. Query heads must be a multiple of this. */\n    numHeads: number;\n    headDim: number;\n    dtype?: 'float32'|'float16'|'int8';\n}",
+        "KVCache": "interface KVCache extends Readonly<Required<KVCacheOptions>> {\n    readonly length: number;\n    /** Logical storage size at capacity, including INT8 scales. */\n    readonly capacityBytes: number;\n    readonly disposed: boolean;\n    /** Append matching dense FP32 [tokens, numHeads, headDim] tensors. */\n    append(k: Tensor, v: Tensor): void;\n    /** Discard the logical sequence. Does not clear or release the allocation. */\n    reset(): void;\n    /** Release the allocation. Safe to repeat. */\n    dispose(): void;\n    /** Diagnostic copy of the populated INT8 rows only. Caller disposes the result. */\n    snapshotInt8(): Tensor;\n}",
+        "FakeQuantOptions": "type FakeQuantOptions = QuantizationOptions & {format: QuantFormat};",
+        "LoraOptions": "interface LoraOptions {\n    /** [rank, inputWidth] */\n    a: Tensor;\n    /** [outputWidth, rank] */\n    b: Tensor;\n    /** Effective residual multiplier is alpha / rank. Defaults to 1 after division. */\n    alpha?: number;\n}"
+    }
+}
