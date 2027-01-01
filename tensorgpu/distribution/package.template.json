@@ -1,6 +1,6 @@
 {
     "name": "tensoredge",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "description": "On-device inference and training with WebGPU. An independent TensorFlow.js fork.",
     "license": "Apache-2.0",
     "type": "module",

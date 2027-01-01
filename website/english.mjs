@@ -81,7 +81,7 @@ export const descriptions = {
     "gatedGelu": "Multiplies GELU(x gateᵀ) by x upᵀ elementwise. x is [M,K] and both projections are [N,K]. Uses standard operations while recording gradients.",
     "rope": "Rotates paired halves using cos and sin shaped [T,1,D], [1,T,1,D] or [B,T,1,D]. Use 1 and 0 for dimensions that should stay fixed.",
     "attention": "Accepts Q, K and V shaped [T,H,D] or [B,T,H,D]. Query heads must be a multiple of KV heads. Causal masking defaults to true. Pass lengths for variable-length batches.",
-    "createKVCache": "Allocates a mutable inference cache outside autodiff. Use append to add entries, reset to clear the length and dispose to release memory.",
+    "createKVCache": "Inference only. Set pageSize for lazy allocations and retentionWindow for causal eviction. Use truncate to rewind a verified prefix. Always dispose after use.",
     "cachedAttention": "Attends to previously appended keys and values during inference. Use attention for training.",
     "loraLinear": "Computes xWᵀ + (α/r) xAᵀBᵀ with W [N,K], A [r,K] and B [N,r]. Pass A and B to the optimizer. Frozen INT4 and INT8 bases are supported.",
     "fakeQuantize": "Simulates quantization and dequantization for QAT. Approximate gradients update the original FP32 variable.",

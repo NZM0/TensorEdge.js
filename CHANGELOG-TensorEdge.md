@@ -1,5 +1,11 @@
 # TensorEdge.js changes
 
+## 1.1.0
+
+- Tile cached attention across visible keys and output columns. The former 1024-key and 512-channel ceilings no longer apply. Unaligned head dimensions use internal zero padding.
+- Add lazy KV pages, sliding retention, prefix truncation, storage counters and explicit FP16 fallback. Device limits apply to individual pages and dense tensors.
+- Retain the existing short-path arithmetic and memory policy defaults. Floating point reduction order can differ on the tiled path.
+
 ## 1.0.0
 
 - Initial independent distribution under the npm name `tensoredge`, based on TensorFlow.js.

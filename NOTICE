@@ -1,4 +1,4 @@
-TensorEdge.js 1.0.0
+TensorEdge.js 1.1.0
 Independent fork of TensorFlow.js (https://github.com/tensorflow/tfjs).
 Copyright Google LLC and the TensorFlow.js contributors.
 TensorEdge.js contributors modified Core, optimizers, WebGPU kernels, memory

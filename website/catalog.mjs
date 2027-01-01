@@ -5,7 +5,7 @@ export const groups = {
         gatedGelu: "GELU(x gateᵀ) と x upᵀ の要素積。x は [M,K]、gate と up は [N,K]。勾配記録中は通常演算で計算する。",
         rope: "前半と後半を組にして回転する。cos と sin は [T,1,D]、[1,T,1,D] または [B,T,1,D]。回転しない次元には 1 と 0 を使う。",
         attention: "Q・K・V は [T,H,D] または [B,T,H,D]。causal は既定で true。Q のヘッド数は KV のヘッド数の倍数。可変長バッチは lengths で指定する。",
-        createKVCache: "推論用の可変キャッシュを確保する。append で追記し、reset で長さをゼロに戻す。メモリ解放には dispose が必要。自動微分の外で使う。",
+        createKVCache: "推論専用。pageSize で遅延確保するトークン数、retentionWindow で保持する因果窓を指定する。truncate で一致した接頭辞まで戻せる。終了時に dispose を呼ぶ。",
         cachedAttention: "追記済みの KV に対してクエリを計算する。推論専用。学習時は通常の attention を使う。",
         loraLinear: "xWᵀ + (α/r) xAᵀBᵀ を計算。W は [N,K]、A は [r,K]、B は [N,r]。Optimizer の変数リストに A と B を渡す。固定 INT4・INT8 基底にも対応。",
         fakeQuantize: "QAT 用。FP32 の行列を量子化して浮動小数点に戻し、近似勾配を通す。更新対象は元の FP32 変数。"

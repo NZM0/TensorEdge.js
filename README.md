@@ -7,7 +7,7 @@ attention, low-rank adapters, memory controls and training checkpoints.
 ## Browser with a bundler
 
 ```sh
-npm install tensoredge@1.0.0
+npm install tensoredge@1.1.0
 ```
 
 ```js
@@ -30,7 +30,7 @@ example().catch(console.error);
 ## Classic browser script
 
 ```html
-<script src="https://cdn.jsdelivr.net/npm/tensoredge@1.0.0/tensoredge.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tensoredge@1.1.0/tensoredge.min.js"></script>
 ```
 
 Use the same example without the import. The classic script provides global
@@ -68,3 +68,47 @@ python3 distribution/preview.py --serve
 Open http://127.0.0.1:8182/ for the reference and the curve-fitting demo.
 The build stages local files only. Do not publish the root or the development package.
 See [changes](CHANGELOG-TensorEdge.md) and the [upstream project](https://github.com/tensorflow/tfjs).
+
+## Inference KV storage in 1.1
+
+```js
+const cache = tf.webgpu.createKVCache({
+    capacity: 32768,
+    numHeads: 2,
+    headDim: 64,
+    dtype: "int8",
+    pageSize: 256
+});
+
+try {
+    cache.append(k, v);
+    const y = tf.webgpu.cachedAttention(q, cache);
+    try {
+        console.log(cache.pageCount, cache.allocatedBytes, await y.data());
+    } finally {
+        y.dispose();
+    }
+} finally {
+    cache.dispose();
+}
+```
+
+Use dense FP32 inputs [tokens, heads, width]. Aligned caches fitting one binding
+default to one allocation on first append. Oversized caches split automatically.
+Page size is a token ceiling, bounded by device limits. Widths are padded
+internally to four channels. The default score scale uses the logical width.
+Half storage requires shader-f16 unless fallback is explicitly set to "float32".
+Read cache.dtype for the actual format. allocatedBytes counts live cache storage
+excluding temporary tensors and pooled buffers. capacityBytes includes padding.
+
+For sliding layers only, set retentionWindow to the model's causal window.
+Eviction preserves the entire latest append plus its required history. Chunk
+prefill to bound peak memory. Logical length still advances to capacity.
+Full attention layers must retain their history. Snapshotting INT8 requires
+the full prefix and a single output binding. Paged reset releases all pages.
+Fixed reset reuses its buffer. Neither guarantees physical GPU memory reclamation.
+
+Call cache.truncate(commonLength) only after checking the matching token prefix,
+model, adapters and positions for every layer. Evicted history cannot be restored.
+Rebuild from tokens if a rewind needs missing rows. This is an inference API.
+The training attention path and dense query/output tensors retain device limits.

@@ -1,6 +1,6 @@
 /** TensorEdge attention. Layout: [tokens, heads, width] or [batch, tokens, heads, width]. */
 import {
-    add, backend, concat, engine, getBackend, keep, matMul, mul, neg, registerGradient,
+    add, backend, concat, engine, getBackend, keep, matMul, mul, neg, pad, slice, registerGradient,
     registerKernel, reshape, softmax, split, sub, sum, Tensor, tensor2d, tensor3d, tidy, transpose
 } from '@tensorflow/tfjs-core';
 import type {WebGPUBackend} from './backend_webgpu';
@@ -197,18 +197,31 @@ export interface KVCacheOptions {
     capacity: number;
     /** Number of key/value heads. Query heads must be a multiple of this. */
     numHeads: number;
+    /** Positive logical width. Wide heads use multiple output workgroups. */
     headDim: number;
     dtype?: 'float32'|'float16'|'int8';
+    /** Maximum tokens per lazy allocation. Zero selects automatic layout. */
+    pageSize?: number;
+    /** Evict whole pages outside this causal window after each append. */
+    retentionWindow?: number;
+    /** Allow explicit expansion if native half storage is unavailable. */
+    fallback?: 'error'|'float32';
 }
 
-export interface KVCache extends Readonly<Required<KVCacheOptions>> {
+export interface KVCache extends Readonly<Required<Pick<KVCacheOptions, 'capacity'|'numHeads'|'headDim'|'dtype'>>> {
     readonly length: number;
+    readonly pageSize: number;
+    readonly pageCount: number;
+    readonly retainedStart: number;
+    readonly allocatedBytes: number;
+    /** Rewind to a known matching prefix. Cannot restore evicted rows. */
+    truncate(length: number): void;
     /** Logical storage size at capacity, including INT8 scales. */
     readonly capacityBytes: number;
     readonly disposed: boolean;
     /** Append matching dense FP32 [tokens, numHeads, headDim] tensors. */
     append(k: Tensor, v: Tensor): void;
-    /** Discard the logical sequence. Does not clear or release the allocation. */
+    /** Discard the logical sequence. Paged caches release pages. Fixed caches reuse the allocation. */
     reset(): void;
     /** Release the allocation. Safe to repeat. */
     dispose(): void;
@@ -219,6 +232,8 @@ export interface KVCache extends Readonly<Required<KVCacheOptions>> {
 interface State {
     gpu: WebGPUBackend;
     buffer?: Tensor;
+    pages?: Array<{start: number, cache: KVCache}>;
+    retention?: number;
     length: number;
     disposed: boolean;
 }
@@ -237,27 +252,62 @@ function checked(cache: KVCache): State {
 }
 
 /**
- * Single-sequence, append-only cache. First append allocates the full capacity.
+ * Single-sequence cache. Small aligned caches default to a single allocation.
  * The cache survives tidy. Call cache.dispose() explicitly in a finally block.
  */
 export function createKVCache(config: KVCacheOptions): KVCache {
     inference();
-    options(config, ['capacity', 'numHeads', 'headDim', 'dtype']);
-    const {capacity, numHeads, headDim: d, dtype = 'float32'} = config;
+    options(config, ['capacity', 'numHeads', 'headDim', 'dtype', 'pageSize', 'retentionWindow', 'fallback']);
+    const {capacity, numHeads, headDim: d, pageSize = 0, retentionWindow,
+        fallback = 'error', dtype: requested = 'float32'} = config;
     const gpu = device();
     const limits = gpu.device.limits;
-    const stride = dtype === 'int8' ? d / 4 + 1 : d;
-    const shape = [capacity * numHeads, 2 * stride];
-    const capacityBytes = shape[0] * shape[1] * (dtype === 'float16' ? 2 : 4);
+    const noHalf = requested === 'float16' && !gpu.device.features.has('shader-f16');
     if (![capacity, numHeads, d].every(x => Number.isSafeInteger(x) && x > 0) ||
-        d % 4 || d > 512 || !['float32', 'float16', 'int8'].includes(dtype) ||
-        (dtype === 'float16' && !gpu.device.features.has('shader-f16')) ||
-        capacityBytes > Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize, 0x7fffffff)) {
-        throw Error('Invalid cache capacity, heads, width, device limits or storage precision.');
+        !Number.isSafeInteger(pageSize) || pageSize < 0 ||
+        (retentionWindow !== undefined && (!Number.isSafeInteger(retentionWindow) || retentionWindow < 1)) ||
+        !['float32', 'float16', 'int8'].includes(requested) ||
+        !['error', 'float32'].includes(fallback)) {
+        throw Error('Invalid cache shape, page size, retention or storage precision.');
     }
-    const state: State = {gpu, length: 0, disposed: false};
+    if (noHalf && fallback === 'error') throw Error('KV float16 requires shader-f16.');
+    const dtype = noHalf ? 'float32' : requested;
+    const physical = Math.ceil(d / 4) * 4;
+    const stride = dtype === 'int8' ? physical / 4 + 1 : physical;
+    const bytes = numHeads * 2 * stride * (dtype === 'float16' ? 2 : 4);
+    const capacityBytes = capacity * bytes;
+    const limit = Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize, 0x7fffffff);
+    const maxRows = Math.floor(limit / bytes);
+    if (!maxRows || !Number.isSafeInteger(capacityBytes)) throw Error('KV row or logical size exceeds limits.');
+    const paged = !!pageSize || !!retentionWindow || physical !== d || capacity > maxRows;
+    const rowsPerPage = Math.min(capacity, maxRows, pageSize || retentionWindow ||
+        (capacity > maxRows ? Math.max(1, Math.floor(16777216 / bytes)) : capacity));
+    const shape = [capacity * numHeads, 2 * stride];
+    const state: State = {gpu, length: 0, disposed: false, retention: retentionWindow,
+        pages: paged ? [] : undefined};
     const cache: KVCache = {
-        capacity, numHeads, headDim: d, dtype, capacityBytes,
+        capacity, numHeads, headDim: d, dtype, capacityBytes, pageSize: rowsPerPage,
+        get pageCount() { return state.pages?.length ?? Number(!!state.buffer); },
+        get allocatedBytes() {
+            return state.pages?.reduce((n, p) => n + p.cache.allocatedBytes, 0) ??
+                (state.buffer ? capacityBytes : 0);
+        },
+        get retainedStart() { return state.pages?.[0]?.start ?? (state.pages ? state.length : 0); },
+        truncate(length) {
+            checked(cache);
+            const earliest = cache.retainedStart;
+            if (!Number.isSafeInteger(length) || length < 0 || length > state.length ||
+                (earliest && length < earliest + retentionWindow - 1)) {
+                throw Error('Invalid prefix length or required history evicted.');
+            }
+            const pages = state.pages;
+            if (pages) {
+                while (pages.length && pages[pages.length - 1].start >= length) pages.pop().cache.dispose();
+                const tail = pages[pages.length - 1];
+                if (tail) tail.cache.truncate(length - tail.start);
+            }
+            state.length = length;
+        },
         get length() { return state.length; },
         get disposed() { return state.disposed; },
         append(k, v) {
@@ -270,6 +320,44 @@ export function createKVCache(config: KVCacheOptions): KVCache {
             if (h !== numHeads || width !== d || k.shape.some((size, i) => size !== v.shape[i]) ||
                 state.length + n > capacity) {
                 throw Error('KV shape mismatch or capacity exceeded.');
+            }
+            const pages = state.pages;
+            if (pages) {
+                const oldLength = state.length;
+                try {
+                    for (let offset = 0; offset < n;) {
+                        let page = pages[pages.length - 1];
+                        if (!page || page.cache.length === page.cache.capacity) {
+                            const start = oldLength + offset;
+                            page = {start, cache: createKVCache({
+                                capacity: Math.min(rowsPerPage, capacity - start),
+                                numHeads, headDim: physical, dtype
+                            })};
+                            pages.push(page);
+                        }
+                        const count = Math.min(n - offset, page.cache.capacity - page.cache.length);
+                        tidy(() => {
+                            const part = (x: Tensor) => {
+                                const t = count === n ? x : slice(x, [offset, 0, 0], [count, h, d]);
+                                return physical === d ? t : pad(t, [[0, 0], [0, 0], [0, physical - d]]);
+                            };
+                            page.cache.append(part(k), part(v));
+                        });
+                        offset += count;
+                    }
+                } catch (error) {
+                    cache.truncate(oldLength);
+                    throw error;
+                }
+                state.length += n;
+                // Keep history for the first query of this entire append.
+                if (retentionWindow) {
+                    const first = oldLength + 1 - retentionWindow;
+                    while (pages.length && pages[0].start + pages[0].cache.length <= first) {
+                        pages.shift().cache.dispose();
+                    }
+                }
+                return;
             }
             const format = packed ? 'int32' : dtype;
             const buffer = state.buffer ?? engine().makeTensorFromTensorInfo(gpu.makeTensorInfo(shape, format), gpu);
@@ -286,6 +374,7 @@ export function createKVCache(config: KVCacheOptions): KVCache {
         },
         reset() {
             checked(cache);
+            state.pages?.splice(0).forEach(page => page.cache.dispose());
             state.length = 0;
         },
         dispose() {
@@ -293,12 +382,19 @@ export function createKVCache(config: KVCacheOptions): KVCache {
             inference();
             state.buffer?.dispose();
             state.buffer = undefined;
+            state.pages?.splice(0).forEach(page => page.cache.dispose());
             state.length = 0;
             state.disposed = true;
         },
         snapshotInt8() {
             checked(cache);
             if (!state.length || dtype !== 'int8') throw Error('Expected populated INT8 cache.');
+            if (state.pages) {
+                if (cache.retainedStart || state.length * bytes > limit) {
+                    throw Error('Full INT8 snapshot unavailable after eviction or beyond a single binding.');
+                }
+                return tidy(() => concat(state.pages.map(p => p.cache.snapshotInt8()), 0));
+            }
             const count = state.length * numHeads * 2 * stride;
             const info = gpu.runWebGPUProgram({
                 shaderKey: 'edge_kv_words',
@@ -321,6 +417,9 @@ export function createKVCache(config: KVCacheOptions): KVCache {
  * Each workgroup handles one vector. Write both rows in one dispatch.
  */
 function packedAppend(d: number, n: number, shape: number[]): WebGPUProgram {
+    // Keep the small-head fast path. Re-read wide inputs after reducing
+    // their scale instead of generating an unbounded private array per lane.
+    const small = d <= 512;
     return {
         shaderKey: "edge_append_int8_v1_" + d,
         outputShape: shape,
@@ -341,7 +440,7 @@ function packedAppend(d: number, n: number, shape: number[]): WebGPUProgram {
                 let dst = (2 * uniforms.startRow + row) * ${d / 4 + 1};
                 var peak = 0.0;
                 var bad = 0u;
-                var values: array<vec4<f32>, ${Math.ceil(d / 256)}>;
+                ${small ? `var values: array<vec4<f32>, ${Math.ceil(d / 256)}>;` : ''}
                 for (var j = lane; j < ${d / 4}; j += 64) {
                     var x: vec4<f32>;
                     if (row % 2 == 0) {
@@ -349,7 +448,7 @@ function packedAppend(d: number, n: number, shape: number[]): WebGPUProgram {
                     } else {
                         x = V[src + j];
                     }
-                    values[j / 64] = x;
+                    ${small ? 'values[j / 64] = x;' : ''}
                     let mask = vec4<u32>(0x7f800000u);
                     if (any((bitcast<vec4<u32>>(x) & mask) == mask)) {
                         bad = 1u;
@@ -375,7 +474,8 @@ function packedAppend(d: number, n: number, shape: number[]): WebGPUProgram {
                 for (var j = lane; j < ${d / 4}; j += 64) {
                     var q = vec4<i32>(0);
                     if (invalid[0] == 0u) {
-                        q = vec4<i32>(clamp(round(values[j / 64] / scale),
+                        let value = ${small ? 'values[j / 64]' : 'select(V[src + j], K[src + j], row % 2 == 0)'};
+                        q = vec4<i32>(clamp(round(value / scale),
                             vec4<f32>(-127.0), vec4<f32>(127.0)));
                     }
                     let b = bitcast<vec4<u32>>(q) & vec4<u32>(255u);
@@ -410,17 +510,60 @@ function plainAppend(d: number, n: number, shape: number[], storage: string): We
 }
 
 /**
- * Fused FP32 attention over the populated prefix. At most 1024 visible keys
- * per query. Longer sequences require a bounded causal window. Inference only.
+ * Fused FP32 attention over the populated prefix, for inference only.
+ * Tiling bounds scratch space without limiting the number of visible keys.
+ * A causal window is optional. Cache capacity and device limits still apply.
  */
 export function cachedAttention(q: Tensor, cache: KVCache, config: AttentionOptions = {}): Tensor {
+    const state = checked(cache);
+    dense(q, state.gpu);
+    const {pages, retention, length} = state;
+    options(config, ['causal', 'start', 'windowSize', 'scale']);
+    if (retention && (config.causal === false ||
+        (config.windowSize !== undefined && config.windowSize > retention))) {
+        throw Error('Attention exceeds configured retention window.');
+    }
+    const range = bounds(q, length, cache.numHeads, cache.headDim,
+        retention && config.windowSize === undefined ? {...config, windowSize: retention} : config);
+    if (!pages) return attendPage(q, cache, range);
+    const first = range.causal ? Math.max(0, range.start + 1 - range.span) : 0;
+    const end = range.causal ? range.start + q.shape[0] : length;
+    if (first < cache.retainedStart) throw Error('Required KV history was evicted.');
+    const visible = pages.filter(p => p.start < end && p.start + p.cache.length > first);
+    return tidy(() => {
+        const extra = visible[0].cache.headDim - cache.headDim;
+        const query = extra ? pad(q, [[0, 0], [0, 0], [0, extra]]) : q;
+        let result: Tensor;
+        for (let i = 0; i < visible.length; i++) {
+            const page = visible[i];
+            const previous = result;
+            // Keep absolute positions in JS. Clamp only page-local shader bounds.
+            const local = range.causal ? range.start - page.start : 0;
+            const span = Math.min(range.span, page.cache.length + q.shape[0]);
+            const start = Math.min(local, page.cache.length);
+            result = attendPage(query, page.cache, {...range, start, span},
+                previous, i + 1 < visible.length, true, range.start + 1 - range.span - page.start);
+            previous?.dispose();
+        }
+        return extra ? slice(result, [0, 0, 0], q.shape) : result;
+    });
+}
+
+function attendPage(q: Tensor, cache: KVCache, range: ReturnType<typeof bounds>,
+    previous?: Tensor, more = false, paged = false, lower = 0): Tensor {
     const {gpu, buffer, length} = checked(cache);
-    dense(q, gpu);
     const [n, heads, d] = q.shape;
     const {numHeads, dtype} = cache;
-    const {causal, start, span, scale} = bounds(q, length, numHeads, cache.headDim, config);
-    if (span > 1024) {
-        throw Error('Cached attention supports at most 1024 visible keys.');
+    const {causal, start, span, scale} = range;
+    // The tile is a workgroup storage budget, not a sequence cap.
+    const tile = 1024;
+    const lanes = 128;
+    const slices = Math.ceil(d / (4 * lanes));
+    const tiled = paged || span > tile || slices > 1;
+    const groups = n * heads * slices;
+    if (!Number.isSafeInteger(groups) || groups > 0x7fffffff ||
+        n * heads * (d + 4) > 0x7fffffff) {
+        throw Error('Cached attention exceeds signed shader indexing. Split the query batch.');
     }
     const packed = dtype === 'int8';
     const stride = packed ? d / 4 + 1 : d;
@@ -428,24 +571,107 @@ export function cachedAttention(q: Tensor, cache: KVCache, config: AttentionOpti
     const keyWord = packed ?
         `vec4<f32>(unpack4xI8(bitcast<u32>(Cache[(p * ${numHeads} + kvHead) * ${2 * stride} + 1 + j])))` :
         `vec4<f32>(Cache[(p * ${numHeads} + kvHead) * ${2 * width} + j])`;
+    const column = tiled ? 'column' : 'lane';
     const valueWord = packed ?
-        `(vec4<f32>(unpack4xI8(bitcast<u32>(Cache[(p * ${numHeads} + kvHead) * ${2 * stride} + ${stride + 1} + lane]))) *
+        `(vec4<f32>(unpack4xI8(bitcast<u32>(Cache[(p * ${numHeads} + kvHead) * ${2 * stride} + ${stride + 1} + ${column}]))) *
             bitcast<f32>(Cache[(p * ${numHeads} + kvHead) * ${2 * stride} + ${stride}]))` :
-        `vec4<f32>(Cache[(p * ${numHeads} + kvHead) * ${2 * width} + ${width} + lane])`;
+        `vec4<f32>(Cache[(p * ${numHeads} + kvHead) * ${2 * width} + ${width} + ${column}])`;
     const info = gpu.runWebGPUProgram({
         nativeHalfStorage: dtype === "float16",
-        shaderKey: ["edge_attention_v3", d, heads, numHeads, causal, dtype].join("_"),
-        outputShape: [n, heads, d],
+        shaderKey: ["edge_attention_v5", paged, !!previous, more, tiled, d, heads, numHeads, causal, dtype].join("_"),
+        outputShape: [n, heads, more ? d + 4 : d],
         dispatchLayout: {x: [0, 1, 2]},
-        dispatch: [n * heads, 1, 1],
-        workgroupRows: 'uniforms.qShape.x * uniforms.qShape.y',
+        dispatch: [groups, 1, 1],
+        workgroupRows: `uniforms.qShape.x * uniforms.qShape.y * ${slices}`,
         workgroupSize: [128, 1, 1],
-        variableNames: ["Q", "Cache"],
-        variableComponents: [4, packed ? 1 : 4],
+        variableNames: previous ? ["Q", "Cache", "Previous"] : ["Q", "Cache"],
+        variableComponents: previous ? [4, packed ? 1 : 4, 4] : [4, packed ? 1 : 4],
         outputComponent: 4,
-        uniforms: "startRow : i32, span : i32, scoreScale : f32,",
-        getUserCode: () => `
-            var<workgroup> scores: array<f32, 1024>;
+        uniforms: "startRow : i32, span : i32, scoreScale : f32, pageLength : i32, lower : i32,",
+        getUserCode: () => tiled ? `
+            var<workgroup> scores: array<f32, ${tile}>;
+            var<workgroup> partial: array<f32, ${lanes}>;
+
+            fn main(groupIndex: i32) {
+                let row = groupIndex / ${slices};
+                let lane = i32(localId.x);
+                let column = (groupIndex % ${slices}) * ${lanes} + lane;
+                let end = ${causal ? `min(uniforms.pageLength, uniforms.startRow + row / ${heads} + 1)` : 'uniforms.pageLength'};
+                let kvHead = (row % ${heads}) / ${heads / numHeads};
+                let first = ${causal ? `max(0, uniforms.lower + row / ${heads})` : '0'};
+                var runningMax = -3.402823e38;
+                var denominator = 0.0;
+                var numerator = vec4<f32>(0.0);
+
+                ${previous ? `
+                let stats = Previous[row * ${width + 1} + ${width}];
+                runningMax = stats.x;
+                denominator = stats.y;
+                if (column < ${width}) {
+                    numerator = Previous[row * ${width + 1} + column];
+                }` : ''}
+
+                // Online softmax. Every lane reaches every barrier, including
+                // the inactive output lanes of the last head slice.
+                for (var base = first; base < end; base += ${tile}) {
+                    let last = min(end, base + ${tile});
+                    var peak = runningMax;
+                    for (var p = base + lane; p < last; p += ${lanes}) {
+                        var score = 0.0;
+                        for (var j = 0; j < ${width}; j++) {
+                            score += dot(Q[row * ${width} + j], ${keyWord});
+                        }
+                        ${packed ? `score *= bitcast<f32>(Cache[(p * ${numHeads} + kvHead) * ${2 * stride}]);` : ''}
+                        score *= uniforms.scoreScale;
+                        scores[p - base] = score;
+                        peak = max(peak, score);
+                    }
+                    partial[lane] = peak;
+                    workgroupBarrier();
+                    for (var step = ${lanes / 2}; step > 0; step /= 2) {
+                        if (lane < step) {
+                            partial[lane] = max(partial[lane], partial[lane + step]);
+                        }
+                        workgroupBarrier();
+                    }
+                    let shift = partial[0];
+                    workgroupBarrier();
+                    let rescale = exp(runningMax - shift);
+                    runningMax = shift;
+                    var sum = 0.0;
+                    for (var p = base + lane; p < last; p += ${lanes}) {
+                        let weight = exp(scores[p - base] - shift);
+                        scores[p - base] = weight;
+                        sum += weight;
+                    }
+                    partial[lane] = sum;
+                    workgroupBarrier();
+                    for (var step = ${lanes / 2}; step > 0; step /= 2) {
+                        if (lane < step) {
+                            partial[lane] += partial[lane + step];
+                        }
+                        workgroupBarrier();
+                    }
+                    denominator = denominator * rescale + partial[0];
+                    numerator *= rescale;
+                    if (column < ${width}) {
+                        for (var p = base; p < last; p++) {
+                            numerator += scores[p - base] * ${valueWord};
+                        }
+                    }
+                    workgroupBarrier();
+                }
+                if (column < ${width}) {
+                    ${more ? `
+                    setOutputAtIndex(row * ${width + 1} + column, numerator);
+                    if (column == 0) {
+                        setOutputAtIndex(row * ${width + 1} + ${width}, vec4<f32>(runningMax, denominator, 0.0, 0.0));
+                    }` : `setOutputAtIndex(row * ${width} + column, numerator / denominator);`}
+                }
+            }
+        ` :
+        `
+            var<workgroup> scores: array<f32, ${tile}>;
             var<workgroup> partial: array<f32, 128>;
             var<workgroup> query: array<vec4<f32>, ${width}>;
 
@@ -502,8 +728,10 @@ export function cachedAttention(q: Tensor, cache: KVCache, config: AttentionOpti
                 }
             }
         `
-    }, [q, buffer], 'float32', [
-        {type: 'int32', data: [start]}, {type: 'int32', data: [span]}, {type: 'float32', data: [scale]}
+    }, previous ? [q, buffer, previous] : [q, buffer], 'float32', [
+        {type: 'int32', data: [start]}, {type: 'int32', data: [span]}, {type: 'float32', data: [scale]},
+        {type: 'int32', data: [length]},
+        {type: 'int32', data: [paged ? Math.max(-n, lower) : start + 1 - span]}
     ]);
     return engine().makeTensorFromTensorInfo(info, gpu);
 }
